@@ -147,6 +147,14 @@ the agent can fetch precisely the part the `run` response omitted and nothing
 else.
 
 **2.3 Log lifecycle and garbage collection.**
+
+*Status: the store and GC are implemented in `logstore.go` with tests in
+`logstore_test.go`. Not yet done: wiring into `run` (2.1), the `log_query`,
+`log_list`, `log_pin`, `log_unpin` and `log_export` tools, CLI flags for the
+config, the 5-minute sweep timer, and metrics output. Content-hash
+deduplication is deferred. Job references (`Ref`/`Unref`) are in-memory per
+process, so weir processes sharing a store rely on the 10-minute minimum age and
+on pins stored in the log metadata. 2.4 is where that matters.*
 This lands before 2.1, because always-logging is only acceptable with a
 bounded store. Fixed numbers break on real machines and workloads, so the
 limits adapt to the volume and to observed use. The fixed values below are
