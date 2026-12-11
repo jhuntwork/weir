@@ -1,0 +1,181 @@
+# Weir improvements plan
+
+Status: draft for review. Branch: `fix/job-cancel-and-concurrency` (local only, nothing pushed).
+
+## Goal
+
+Weir exists to replace agent habits that rules files fail to prevent: ad hoc
+pipes, guessed `head`/`tail` lengths followed by reruns, host-wide `find /`,
+and scratch files in temp directories. This plan makes the bounded path the
+only path, and fixes the job lifecycle defects found while testing it.
+
+Weir remains a routing and ergonomics layer. It is not a security boundary.
+The policy items below reduce accidental misuse; they do not claim to stop a
+determined caller.
+
+## Findings this plan responds to
+
+| # | Finding | Evidence |
+|---|---------|----------|
+| F1 | `job_cancel` never returns when a descendant leaves the process group and keeps the output pipes open. The server then stops answering. | `jobs.go` `run`/`Cancel`; no `WaitDelay` set |
+| F2 | The server handles one request at a time, so a blocked `job_wait` (up to 300s) delays a later `job_cancel` until the wait ends. | `server.go` `Serve` loop |
+| F3 | Cancel and timeout send SIGKILL immediately, so jobs cannot clean up (locks, state). | `process_unix.go` |
+| F4 | A job that exits 0 but leaves a daemon holding its pipes never finishes. | `TestJobFinishesWhenDescendantHoldsPipes` |
+| F5 | The subcommand check looks only at the first argument. `git diff --output=FILE`, `git diff --ext-diff` with caller `env`, and `rg --pre CMD` all write files or run programs. | probes in first review |
+| F6 | Caller-supplied `env` is appended to the child environment unfiltered, and telemetry records it raw. | `exec.go`, `PLAN.md` first slice |
+| F7 | Job logs keep the first N bytes, not the last N. Output near the end of a long job is lost. | `jobs.go` `jobLog.Write` |
+| F8 | If weir is killed with SIGKILL, running job children are orphaned. Only orderly shutdown cancels them. | manual test |
+| F9 | Nothing makes the full output of a command recoverable. A wrong filter means rerunning the command. | design gap |
+
+## Work items
+
+### Phase 1: job lifecycle (in progress on the branch)
+
+**1.1 Bounded wait after cancel or exit (F1, F4). Done.**
+`configureProcessTree` sets `cmd.WaitDelay = processKillGrace + processWaitSlack`.
+A job that exits 0 with a descendant still holding its pipes is reported as
+`succeeded`, with a `terminal_error` note that later output is not captured.
+Tests: `TestJobCancelReturnsWithDetachedDescendant`, `TestJobFinishesWhenDescendantHoldsPipes`.
+
+**1.2 SIGTERM, then SIGKILL (F3). Done.**
+Context cancellation sends SIGTERM to the process group and SIGKILL after
+`processKillGrace` (3s). `Cancel` now goes through the job context. `Shutdown`
+cancels jobs in parallel. Foreground stream-budget kills stay immediate.
+Tests: `TestJobCancelSendsSIGTERMFirst`, `TestJobCancelEscalatesToSIGKILL`.
+
+**1.3 Concurrent request handling (F2). In progress.**
+- `Serve` becomes `serve(ctx, in, out)` for testability (done).
+- Dispatch `run`, `find`, `job_wait` and `job_cancel` in goroutines. Every other
+  method stays inline, so pipelined `job_start` then `job_get` keeps its order.
+- Serialize writes with a mutex in `writeResponse`.
+- Cap in-flight async requests (start at 16) with a semaphore. A full semaphore
+  blocks the reader.
+- Cancel the request context on stdin EOF, wait for in-flight handlers, then
+  run `jobs.Shutdown()`.
+- Tests (written): `TestServerCancelsJobWhileWaitIsBlocked`,
+  `TestServerKeepsPipelinedRequestsOrdered`. Test input uses `os.Pipe` because
+  `io.Pipe` is unbuffered and hides the bug.
+- Run the suite with `-race`.
+
+**1.4 Orphan handling after SIGKILL of weir (F8). Not started.**
+Options: record PGID in the job file (already done) and kill stale process
+groups on startup after verifying the PID's start time; or set `Pdeathsig` on
+Linux. macOS has no `Pdeathsig`, so the startup sweep is the portable choice.
+Decide after 1.3. Risk: PID reuse, so the sweep must match start time or
+command line before killing anything.
+
+### Phase 2: output as logs, not pipes (F9, F7)
+
+**2.1 Log-by-default for `run`.**
+Every `run` writes full stdout and stderr to
+`<log-dir>/<UTC-timestamp>-<command>-<shortid>.log`, then returns the filtered
+and bounded view plus: the log path, total lines, total bytes, and whether the
+response was truncated. A wrong `head` length no longer needs a rerun.
+- New flag `--log-dir`, default `./work` relative to the request `cwd` when
+  that directory exists, otherwise the weir state directory.
+- Stdout and stderr go to one file with a stream marker, so order is kept.
+- The stream budget (`--max-stream-bytes`) still applies to what is held in
+  memory. The on-disk log has its own cap (`--max-log-bytes`, default 64 MiB),
+  and the response says when the log itself was cut.
+- Open question: whether a log written under `./work/` counts as the shared
+  state that `CLAUDE.md` requires. Assumed yes.
+
+**2.2 `log_query` tool.**
+Apply the existing filters (`grep`, `grep_v`, `head`, `tail`, `sort`, `uniq`,
+`wc`, `jq`) to a saved log by path, with the same bounds as `run`. Only paths
+inside the log directory are accepted. Replaces rerunning a command to see a
+different slice.
+
+**2.3 Log lifecycle.**
+- Prune by age (`--log-retention`, default 7 days) and by total size
+  (`--log-max-total`, default 512 MiB), oldest first, at startup and after each
+  write.
+- `log_list` returns recent logs with command, exit code, size and age.
+- Pruning never removes a log referenced by a non-terminal job.
+
+**2.4 Jobs share the log store (F7).**
+Job stdout and stderr stream to the same on-disk log format as `run` as they
+are produced, instead of living in memory until the job ends. `job_logs` reads
+the tail of the file. This also removes the head-only truncation, and logs
+survive a weir crash.
+
+### Phase 3: policy that matches the habits we want to break
+
+**3.1 Host-wide search denial.**
+`find` already rejects `/`, `/proc`, `/sys`, `/dev`. Extend the default deny
+list to `~`, `/Users`, `/home`, and the system root of any mounted volume.
+Apply the same check to `rg` and `rg --files` when the path argument resolves
+to a denied root, with the message "Ask the user for a narrower path."
+
+**3.2 Per-subcommand flag policy (F5).**
+Allow entries gain a flag deny list, for example
+`git:status;log;diff!--output,--ext-diff,--no-index` and `rg!--pre,--pre-glob`.
+Flags are checked at any position after the subcommand, including `--flag=value`
+and combined short forms where relevant. Unknown flags are allowed by default,
+so the deny list stays small and legible.
+Default recommended config updated in the README.
+
+**3.3 Environment policy (F6).**
+- Deny these caller-supplied `env` keys: `PATH`, `LD_*`, `DYLD_*`, `GIT_*`,
+  `RIPGREP_CONFIG_PATH`, `DENO_*`, `SHELL`, `HOME`.
+- Redact `env` values in telemetry and job records. Keep names only.
+- Denied keys return the same Swamp-first style feedback as a denied command.
+
+**3.4 Rule-aware denial messages.**
+A denial may cite the project rule it conflicts with. Weir reads an optional
+`--rules-file` (for example `CLAUDE.md`) and a small `weir-rules.json` mapping
+patterns to the quoted rule line. Examples: writes to `/tmp` map to "Put logs
+and scratch files in `./work/`"; `find /` maps to "Never run `find /` or other
+host-wide searches. Ask instead." Keep this optional and data-driven so weir
+stays free of hardcoded project text.
+
+**3.5 Writes outside the project.**
+For allowed commands with a known output flag (`git diff --output`, `rg`
+redirection is not possible), reject targets outside the request `cwd` or the
+log directory. Deliberately narrow, as part of 3.2.
+
+### Phase 4: housekeeping
+
+**4.1 Module path.**
+Change `go.mod` line 1 from `module codeberg.org/jhuntwork/weir` to
+`module github.com/jhuntwork/weir`. Verified by search: this is the only
+`codeberg` reference in the repo, the package is a single `package main` with
+no internal imports, and `origin` already points to GitHub, so nothing else
+changes. Confirm with `go build`, `go vet`, and `go test -race`. Do this as its
+own commit.
+
+**4.2 README and PLAN updates.**
+Document the new flags, tools, and recommended config. Record the first
+review findings that remain open as known limitations.
+
+**4.3 Integration test with a real Swamp model chain.**
+`PLAN.md` lists this as acceptance evidence for jobs and the repo does not
+have it. Add it behind a build tag or skip when `swamp` is not installed.
+
+## Order and dependencies
+
+1. 1.3 (finish), then 1.4 if wanted.
+2. 4.1 (module path), small and independent. Can go first if preferred.
+3. 2.1 and 2.2 together, then 2.3, then 2.4 (depends on 2.1's log format).
+4. 3.1, 3.2, 3.3, then 3.4 and 3.5.
+5. 4.2 and 4.3 last.
+
+Each item ships with a failing test first, run with `-race`, as one commit.
+
+## Working rules for this effort
+
+- Go commands write to `./work/*.log` and are filtered afterward. No pipes from
+  command output, no scratch files outside `./work/`.
+- Nothing is pushed or opened as a PR without Jeremy's OK.
+- Policy items (Phase 3) are ergonomics, not a sandbox. The README keeps saying so.
+
+## Open questions for Jeremy
+
+1. Is `./work/` the right default log location, or should logs live in the
+   weir state directory and be linked from `./work/`?
+2. Should `run` auto-log every call, or only when output exceeds the response
+   bound? Always logging is simpler and removes the rerun problem entirely.
+3. For 1.4, accept a startup sweep of stale process groups, or leave orphans as
+   a documented limitation?
+4. Should the concurrency cap and grace periods be flags, or fixed constants?
+5. Land these as separate PRs per phase, or one branch?
