@@ -276,7 +276,7 @@ log directory. Deliberately narrow, as part of 3.2.
 
 ### Phase 4: housekeeping
 
-**4.1 Module path.**
+**4.1 Module path.** *Done.*
 Change `go.mod` line 1 from `module codeberg.org/jhuntwork/weir` to
 `module github.com/jhuntwork/weir`. Verified by search: this is the only
 `codeberg` reference in the repo, the package is a single `package main` with
