@@ -66,11 +66,40 @@ command line before killing anything.
 
 ### Phase 2: output as logs, not pipes (F9, F7)
 
+**Design goals (decided with Jeremy).** Pipes and filters are the usual way an
+agent limits tokens and disk, and they do it by discarding evidence. Weir
+captures first and filters second, and holds three budgets at once:
+
+1. **Tokens.** The response is small by default and says exactly what it left
+   out, so the agent can ask for the missing part instead of guessing.
+2. **Disk.** Total log storage has a hard ceiling enforced by garbage
+   collection, plus per-log caps. Disk use never grows without bound.
+3. **Evidence.** What the command actually produced stays recoverable for as
+   long as it is likely to matter. Failures outlive successes.
+
+Decision: `run` always writes a log. This depends on the garbage collection
+in 2.3 being in place before 2.1 ships.
+
 **2.1 Log-by-default for `run`.**
 Every `run` writes full stdout and stderr to
 `<log-dir>/<UTC-timestamp>-<command>-<shortid>.log`, then returns the filtered
 and bounded view plus: the log path, total lines, total bytes, and whether the
 response was truncated. A wrong `head` length no longer needs a rerun.
+
+Response shape, tuned for token spend:
+- Default budget is small (start at 40 lines or 4 KiB, whichever is hit
+  first). Callers can raise it per request.
+- When output exceeds the budget, return the first lines, the last lines, and
+  every stderr line (bounded), with a marker such as
+  `[... 1,812 lines omitted; log: work/logs/20261211T160037Z-terraform-a1b2.log]`.
+  Errors usually sit at the end, and a head-only view is what causes reruns.
+- Strip ANSI escapes and collapse carriage-return progress output in the
+  response. The log keeps the raw bytes.
+- Collapse runs of identical lines in the response (`line (x214)`). The log
+  keeps every line.
+- Include exit code, duration, and line and byte totals on every response.
+- Output that fits the budget is returned whole with no omission marker, so
+  the common small case costs no extra tokens.
 - New flag `--log-dir`, default `./work` relative to the request `cwd` when
   that directory exists, otherwise the weir state directory.
 - Stdout and stderr go to one file with a stream marker, so order is kept.
@@ -85,13 +114,41 @@ Apply the existing filters (`grep`, `grep_v`, `head`, `tail`, `sort`, `uniq`,
 `wc`, `jq`) to a saved log by path, with the same bounds as `run`. Only paths
 inside the log directory are accepted. Replaces rerunning a command to see a
 different slice.
+Also supports an exact line range (`lines: "1200-1260"`), a match with
+surrounding context (`grep` plus `context: 5`), and the gap marker from 2.3, so
+the agent can fetch precisely the part the `run` response omitted and nothing
+else.
 
-**2.3 Log lifecycle.**
-- Prune by age (`--log-retention`, default 7 days) and by total size
-  (`--log-max-total`, default 512 MiB), oldest first, at startup and after each
-  write.
-- `log_list` returns recent logs with command, exit code, size and age.
-- Pruning never removes a log referenced by a non-terminal job.
+**2.3 Log lifecycle and garbage collection.**
+This lands before 2.1, because always-logging is only acceptable with a
+bounded store.
+- **Tiered retention by value of the evidence:**
+  - Success where the full output fit the response: keep 1 hour. The caller
+    already saw all of it.
+  - Success where output was cut from the response: keep 24 hours.
+  - Non-zero exit, timeout, or cancelled: keep 7 days.
+  - Defaults are flags (`--log-ttl-fit`, `--log-ttl-cut`, `--log-ttl-fail`).
+- **Hard disk ceiling** (`--log-max-total`, default 256 MiB). When exceeded,
+  evict oldest-first within the lowest tier first, so successes go before
+  failures. The ceiling is enforced after every write, not only on a timer.
+- **Per-log cap** (`--max-log-bytes`, default 32 MiB). Past the cap, keep the
+  first 8 MiB and a rolling last 8 MiB, and record the gap with a marker line
+  and byte count. A runaway command cannot fill the disk, and both the start
+  and the end remain.
+- **Compression:** gzip logs older than 10 minutes. `log_query` reads them
+  transparently. Text compresses roughly 10x, which makes the ceiling hold
+  several times more evidence.
+- **No empty logs:** commands that produce no output write no file. The
+  response still carries the exit code and duration.
+- **Pinning:** a log is never evicted while a non-terminal job references it.
+  `log_pin` / `log_unpin` let the agent keep a log that backs a finding in
+  `HANDOFF.md` past its TTL, with a cap on total pinned bytes.
+- **When it runs:** at startup, after each write, and on a 5-minute timer.
+  Eviction removes the file and its index entry together. A crash mid-write
+  leaves a `.tmp` file that the next sweep removes.
+- `log_list` returns recent logs with command, exit code, size, tier, and age.
+- Metrics record bytes written, bytes evicted, and the current total, so the
+  ceiling can be checked against real use.
 
 **2.4 Jobs share the log store (F7).**
 Job stdout and stderr stream to the same on-disk log format as `run` as they
@@ -156,7 +213,9 @@ have it. Add it behind a build tag or skip when `swamp` is not installed.
 
 1. 1.3 (finish), then 1.4 if wanted.
 2. 4.1 (module path), small and independent. Can go first if preferred.
-3. 2.1 and 2.2 together, then 2.3, then 2.4 (depends on 2.1's log format).
+3. 2.3 (garbage collection and the log store), then 2.1 and 2.2 together, then
+   2.4 (depends on 2.1's log format). Always-logging does not ship without
+   the disk ceiling.
 4. 3.1, 3.2, 3.3, then 3.4 and 3.5.
 5. 4.2 and 4.3 last.
 
@@ -173,8 +232,8 @@ Each item ships with a failing test first, run with `-race`, as one commit.
 
 1. Is `./work/` the right default log location, or should logs live in the
    weir state directory and be linked from `./work/`?
-2. Should `run` auto-log every call, or only when output exceeds the response
-   bound? Always logging is simpler and removes the rerun problem entirely.
+2. ~~Should `run` auto-log every call?~~ Decided: always, provided garbage
+   collection (2.3) ships first. See the Phase 2 design goals.
 3. For 1.4, accept a startup sweep of stale process groups, or leave orphans as
    a documented limitation?
 4. Should the concurrency cap and grace periods be flags, or fixed constants?
