@@ -132,15 +132,27 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	if len(p.Filters) > 0 {
 		output, truncated, err = ApplyFilterStreamWithLimits(stdout, p.Filters, maxLines, maxBytes, maxStreamBytes)
 	} else {
-		output, truncated, err = CollectOutput(newByteLimitReader(stdout, maxStreamBytes), maxLines, maxBytes)
+		// The stream budget protects memory. An unfiltered collector only keeps
+		// what the response byte limit allows, and a log caps what goes to disk,
+		// so when both exist the command does not need to be cut off.
+		limit := maxStreamBytes
+		if sinks.Stdout != nil && maxBytes > 0 {
+			limit = 0
+		}
+		output, truncated, err = CollectOutput(newByteLimitReader(stdout, limit), maxLines, maxBytes)
 	}
 	if err != nil {
-		// Once a stream budget is exceeded, stop the child rather than leaving a
-		// writer blocked on stdout while this request holds the server loop.
+		if errors.Is(err, ErrStreamLimit) && sinks.Stdout != nil {
+			// The output is being stored, so a response budget is no reason to
+			// kill the command. Let it finish and say so.
+			return nil, drainAfterBudget(ctx, cmd, stdout, maxStreamBytes, timeoutSec)
+		}
+		// Without a log, stop the child rather than leaving a writer blocked on
+		// stdout while this request holds the server loop.
 		_ = terminateProcessTree(cmd)
 		_ = cmd.Wait()
 		if errors.Is(err, ErrStreamLimit) {
-			return nil, fmt.Errorf("command output exceeded the %d-byte stream budget; narrow the command or filter earlier", maxStreamBytes)
+			return nil, &streamBudgetError{Budget: maxStreamBytes}
 		}
 		return nil, fmt.Errorf("process output: %w", err)
 	}

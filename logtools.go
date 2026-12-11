@@ -63,6 +63,13 @@ func finishRunLog(rl *runLog, result *RunResult, execErr error) *RunLogInfo {
 		failed = failed || exit != 0
 		fit = execErr == nil && !result.Truncated && !result.Filtered && !result.StderrTruncated
 	}
+	var budgetErr *streamBudgetError
+	if errors.As(execErr, &budgetErr) && budgetErr.Drained {
+		// The response failed, not the command. How long the log is kept
+		// should follow how the command itself ended.
+		exit = budgetErr.ExitCode
+		failed = exit != 0
+	}
 	meta, err := rl.finish(exit, failed, fit)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] log not stored: %v\n", err)
@@ -82,7 +89,7 @@ func (s *Server) shapeFromLog(result *RunResult, info *RunLogInfo, maxLines, max
 		return
 	}
 	defer rc.Close()
-	data, err := readAllBounded(rc, s.streamCap())
+	data, err := readAllBounded(rc, s.logs.MaxReadBytes())
 	if err != nil {
 		return
 	}
@@ -372,7 +379,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		return errorResult("open log: " + err.Error())
 	}
 	defer rc.Close()
-	raw, err := readAllBounded(rc, s.streamCap())
+	raw, err := readAllBounded(rc, s.logs.MaxReadBytes())
 	if err != nil {
 		return errorResult(err.Error())
 	}

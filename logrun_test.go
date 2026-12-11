@@ -80,12 +80,71 @@ func TestRunStoresStdoutAndStderrInOrder(t *testing.T) {
 	}
 }
 
-func TestRunClosesAnOpenStdoutLineBeforeStderr(t *testing.T) {
+func TestRunNeverSplitsAStdoutLineWithStderr(t *testing.T) {
 	s := newLoggedServer(t, nil)
+	// "partial" and "rest" are one stdout line, because the command printed no
+	// newline between them. The stderr line waits until that line ends.
 	runSh(t, s, "printf partial; sleep 0.1; echo err >&2; sleep 0.1; echo rest", nil)
 	e := onlyLog(t, s)
-	if got, want := readLog(t, s.logs, e.ID), "partial\n[stderr] err\nrest\n"; got != want {
+	if got, want := readLog(t, s.logs, e.ID), "partialrest\n[stderr] err\n"; got != want {
 		t.Fatalf("log = %q, want %q", got, want)
+	}
+	if e.Lines != 2 {
+		t.Fatalf("Lines = %d, want 2", e.Lines)
+	}
+}
+
+// Pipe reads split lines at arbitrary points. A stderr line that arrives in
+// between must not cut a stdout line in two.
+func TestRunLogKeepsStdoutLinesWholeAcrossReadBoundaries(t *testing.T) {
+	h := newLogHarness(t, LogStoreConfig{BudgetBytes: 1 << 20})
+	rl := newRunLog(h.store, "proj", "cmd")
+	sinks := rl.sinks()
+	sinks.Stdout.Write([]byte("ab"))
+	sinks.Stderr.Write([]byte("err1\n"))
+	sinks.Stderr.Write([]byte("err2\n"))
+	sinks.Stdout.Write([]byte("cd\nef\n"))
+	meta, err := rl.finish(0, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := readLog(t, h.store, meta.ID), "abcd\n[stderr] err1\n[stderr] err2\nef\n"; got != want {
+		t.Fatalf("log = %q, want %q", got, want)
+	}
+	if meta.Lines != 4 {
+		t.Fatalf("Lines = %d, want 4", meta.Lines)
+	}
+}
+
+func TestRunLogFlushesWaitingStderrWhenTheCommandEnds(t *testing.T) {
+	h := newLogHarness(t, LogStoreConfig{BudgetBytes: 1 << 20})
+	rl := newRunLog(h.store, "proj", "cmd")
+	sinks := rl.sinks()
+	sinks.Stdout.Write([]byte("progress 50%"))
+	sinks.Stderr.Write([]byte("warning\n"))
+	meta, _ := rl.finish(0, false, false)
+	if got, want := readLog(t, h.store, meta.ID), "progress 50%\n[stderr] warning\n"; got != want {
+		t.Fatalf("log = %q, want %q", got, want)
+	}
+}
+
+func TestRunLogBoundsHowMuchStderrWaits(t *testing.T) {
+	h := newLogHarness(t, LogStoreConfig{BudgetBytes: 1 << 20})
+	rl := newRunLog(h.store, "proj", "cmd")
+	sinks := rl.sinks()
+	sinks.Stdout.Write([]byte("never ends")) // a stdout line that stays open
+	line := strings.Repeat("e", 1000) + "\n"
+	for i := 0; i < 200; i++ { // 200 KB of stderr
+		sinks.Stderr.Write([]byte(line))
+	}
+	rl.mu.Lock()
+	waiting := rl.pendingBytes
+	rl.mu.Unlock()
+	if waiting > maxPendingStderr {
+		t.Fatalf("%d stderr bytes are waiting, the cap is %d", waiting, maxPendingStderr)
+	}
+	if _, err := rl.finish(0, false, false); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -154,13 +213,15 @@ func TestRunKeepsLogForFailedCommand(t *testing.T) {
 
 func TestRunErrorStillReferencesTheLog(t *testing.T) {
 	s := newLoggedServer(t, func(c *Config) { c.Defaults.MaxStreamBytes = 100 })
-	text, isErr := runSh(t, s, "seq 1 1000", nil)
+	text, isErr := runSh(t, s, "seq 1 1000", map[string]any{
+		"filters": []map[string]string{{"type": "sort", "expr": "numeric"}},
+	})
 	if !isErr {
 		t.Fatalf("expected the stream budget error, got %q", text)
 	}
 	e := onlyLog(t, s)
-	if !strings.Contains(text, e.ID) || !e.Failed {
-		t.Fatalf("error should reference a failed log: %q (failed=%v)", text, e.Failed)
+	if !strings.Contains(text, e.ID) {
+		t.Fatalf("error should reference the log: %q", text)
 	}
 }
 

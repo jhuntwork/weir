@@ -236,6 +236,13 @@ func (s *LogStore) usedBytesLocked(metas []*LogMeta) int64 {
 	return n
 }
 
+// MaxReadBytes bounds how much decompressed data one stored log can hold: a
+// head, a tail and a gap marker. Readers use it as their memory cap, which is
+// independent of the stream budget that protects filters.
+func (s *LogStore) MaxReadBytes() int {
+	return int(s.cfg.HeadBytes+s.cfg.TailBytes) + 4096
+}
+
 // Stats returns cumulative counters.
 func (s *LogStore) Stats() LogStats {
 	s.mu.Lock()

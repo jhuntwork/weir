@@ -117,13 +117,26 @@ never cut without a way to read the rest. The hard limits stay at 1000 lines
 and 1 MiB. Flags `--log-dir` (default `$XDG_STATE_HOME/weir/logs`, `off`
 disables) and `--log-budget` exist.
 
+Also done:
+- Stream budget: with a log behind the response, output past
+  `--max-stream-bytes` no longer kills the command. Unfiltered output is
+  bounded by the response byte limit and the log caps, so the budget does not
+  apply to it. A buffered filter that cannot hold the output fails with an
+  explicit error, but the command keeps running into the log and finishes, and
+  the error states its exit code. A command that passes 1 GiB of output is
+  still stopped. Without a log the old behavior remains.
+- A stored stdout line is never split by stderr. A stderr line that arrives
+  while a stdout line is open waits (up to 64 KiB) and is placed after that
+  line. Arrival order is the order weir read the two pipes, which can differ
+  slightly from the order the command wrote them.
+- Readers of a stored log (`run` shaping and `log_query`) are bounded by the
+  store's own head-plus-tail size, not by the stream budget.
+
 Not done:
 - `intent` (`status`, `inspect`, `full`).
 - Cleanup and folding of output that already fits the budget. Only over-budget
   responses are cleaned today.
 - Filtered responses stay head-only, as the caller asked for those filters.
-- Keep draining to the log after the stream budget is hit, instead of killing
-  the command. The error now at least references the partial log.
 - The log path is not shown in responses (the file is gzip). `log_list` is the
   place for it if wanted.*
 Every `run` writes full stdout and stderr to
