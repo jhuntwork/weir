@@ -13,6 +13,7 @@ type Config struct {
 	Defaults      DefaultConfig
 	FindDenyPaths []string // additional paths to reject in find tool
 	Jobs          JobConfig
+	Logs          LogStoreConfig // zero Root disables the log store
 }
 
 // JobConfig controls persisted, server-lifetime local job execution.

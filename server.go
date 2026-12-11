@@ -15,7 +15,7 @@ import (
 // own goroutines so a later request, such as job_cancel, is still served.
 // Every other request is handled inline, in arrival order, so a client may
 // pipeline dependent calls such as job_start then job_get.
-var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true}
+var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true, "log_query": true}
 
 // maxInFlight bounds concurrently running async requests. When it is reached
 // the reader waits, which applies backpressure to the client.
@@ -87,6 +87,7 @@ type Server struct {
 	handlers map[string]toolHandler
 	metrics  *MetricsCollector
 	jobs     *JobManager
+	logs     *LogStore  // nil when logging is disabled
 	writeMu  sync.Mutex // serializes responses written by concurrent handlers
 }
 
@@ -102,8 +103,18 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 		panic(fmt.Sprintf("weir jobs: %v", err))
 	}
 	s.jobs = jobs
+	if cfg.Logs.Root != "" {
+		logs, err := NewLogStore(cfg.Logs, defaultLogEnv())
+		if err != nil {
+			// Logging is an aid, not a requirement: run without it.
+			fmt.Fprintf(os.Stderr, "[weir] log store disabled: %v\n", err)
+		} else {
+			s.logs = logs
+		}
+	}
 	s.registerTools()
 	s.registerJobTools()
+	s.registerLogTools()
 	return s
 }
 
@@ -123,6 +134,9 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if s.logs != nil {
+		go s.sweepLogsPeriodically(reqCtx)
+	}
 	var inFlight sync.WaitGroup
 	slots := make(chan struct{}, maxInFlight)
 

@@ -305,9 +305,18 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	}
 
 	// Execute with timing.
+	var rl *runLog
+	var sinks execSinks
+	if s.logs != nil {
+		if rl = newRunLog(s.logs, logProject(args.Cwd), args.Command); rl != nil {
+			sinks = rl.sinks()
+		}
+	}
+
 	start := time.Now()
-	result, err := ExecuteWithLimits(ctx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd)
+	result, err := executeWithSinks(ctx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
 	durationMs := time.Since(start).Milliseconds()
+	logInfo := finishRunLog(rl, result, err)
 
 	if err != nil {
 		event := runMetricsEvent(args, basename, parts)
@@ -315,8 +324,9 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		event.RejectionReason = "execution_error"
 		event.DurationMs = durationMs
 		s.metrics.Record(event)
-		return errorResult(err.Error())
+		return errorResult(err.Error() + logInfo.errorSuffix())
 	}
+	result.Log = logInfo
 
 	// Count output lines for metrics.
 	outputLines := countLines(result.Stdout)
@@ -531,6 +541,9 @@ func formatResult(r *RunResult) string {
 	}
 	if r.Stderr != "" {
 		meta = append(meta, fmt.Sprintf("stderr=%s", strings.TrimSpace(r.Stderr)))
+	}
+	if r.Log != nil && !r.Log.Fit {
+		meta = append(meta, r.Log.reference())
 	}
 
 	if len(meta) > 0 {

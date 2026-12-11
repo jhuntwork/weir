@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,12 +15,13 @@ import (
 
 // RunResult is the structured output returned to the model.
 type RunResult struct {
-	Stdout          string `json:"stdout"`
-	Stderr          string `json:"stderr,omitempty"`
-	ExitCode        int    `json:"exit_code"`
-	Filtered        bool   `json:"filtered,omitempty"`
-	Truncated       bool   `json:"truncated,omitempty"`
-	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
+	Stdout          string      `json:"stdout"`
+	Stderr          string      `json:"stderr,omitempty"`
+	ExitCode        int         `json:"exit_code"`
+	Filtered        bool        `json:"filtered,omitempty"`
+	Truncated       bool        `json:"truncated,omitempty"`
+	StderrTruncated bool        `json:"stderr_truncated,omitempty"`
+	Log             *RunLogInfo `json:"-"`
 }
 
 // limitedBuffer captures at most limit bytes while continuing to accept writes
@@ -58,6 +60,17 @@ func Execute(ctx context.Context, cfg *Config, p *Parsed, timeoutSec int, maxLin
 // pipeline. MaxStreamBytes bounds every pipeline edge so buffered filters never
 // accumulate unbounded input or output in memory.
 func ExecuteWithLimits(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, maxLines, maxBytes, maxStreamBytes int, cwd string) (*RunResult, error) {
+	return executeWithSinks(ctx, cfg, p, timeoutSec, maxLines, maxBytes, maxStreamBytes, cwd, execSinks{})
+}
+
+// execSinks receive a copy of the raw output before any filtering or limits.
+// Either may be nil. Writers must not fail the command: errors are ignored.
+type execSinks struct {
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, maxLines, maxBytes, maxStreamBytes int, cwd string, sinks execSinks) (*RunResult, error) {
 	basename := filepath.Base(p.Command)
 	if !cfg.IsAllowed(basename) {
 		return nil, fmt.Errorf("command %q is not in the whitelist", basename)
@@ -97,9 +110,16 @@ func ExecuteWithLimits(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, 
 
 	stderr := &limitedBuffer{limit: maxStreamBytes}
 	cmd.Stderr = stderr
-	stdout, err := cmd.StdoutPipe()
+	if sinks.Stderr != nil {
+		cmd.Stderr = io.MultiWriter(stderr, sinks.Stderr)
+	}
+	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdout pipe: %w", err)
+	}
+	var stdout io.Reader = stdoutPipe
+	if sinks.Stdout != nil {
+		stdout = io.TeeReader(stdoutPipe, sinks.Stdout)
 	}
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start: %w", err)

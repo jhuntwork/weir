@@ -79,8 +79,22 @@ func parseNonNegativeInt(value, flag string) (int, error) {
 	return n, nil
 }
 
+func defaultLogDir() string {
+	if dir := os.Getenv("XDG_STATE_HOME"); dir != "" {
+		return filepath.Join(dir, "weir", "logs")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".local", "state", "weir", "logs")
+}
+
 func loadFromArgs() (*Config, *metricsConfig, error) {
-	args := os.Args[1:]
+	return parseArgs(os.Args[1:])
+}
+
+func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	var allowList string
 	var findDenyPaths string
 	timeout := 60
@@ -90,6 +104,8 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 	maxFindResults := defaultMaxFindResults
 	metricsDir := defaultMetricsDir()
 	metricsRetention := 30 * 24 * time.Hour
+	logDir := defaultLogDir()
+	logBudget := 0
 
 	for i := 0; i < len(args); i++ {
 		flag := args[i]
@@ -114,7 +130,7 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 				return nil, nil, err
 			}
 			findDenyPaths = value
-		case "--timeout", "--max-lines", "--max-bytes", "--max-stream-bytes", "--max-find-results":
+		case "--timeout", "--max-lines", "--max-bytes", "--max-stream-bytes", "--max-find-results", "--log-budget":
 			value, err := next()
 			if err != nil {
 				return nil, nil, err
@@ -134,7 +150,15 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 				maxStreamBytes = n
 			case "--max-find-results":
 				maxFindResults = n
+			case "--log-budget":
+				logBudget = n
 			}
+		case "--log-dir":
+			value, err := next()
+			if err != nil {
+				return nil, nil, err
+			}
+			logDir = value
 		case "--metrics-dir":
 			value, err := next()
 			if err != nil {
@@ -170,6 +194,9 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 			Timeout:        timeout,
 		},
 		Jobs: JobConfig{Dir: defaultJobsDir(), MaxConcurrent: 2, LogBytes: maxBytes, Retention: 7 * 24 * time.Hour},
+	}
+	if logDir != "" && logDir != "off" {
+		cfg.Logs = LogStoreConfig{Root: logDir, BudgetBytes: int64(logBudget)}
 	}
 	for _, entry := range strings.Split(allowList, ",") {
 		entry = strings.TrimSpace(entry)

@@ -117,6 +117,7 @@ type LogMeta struct {
 	Failed       bool       `json:"failed"`        // non-zero exit, timeout or cancelled
 	FitResponse  bool       `json:"fit_response"`  // the caller already saw the whole output
 	RawBytes     int64      `json:"raw_bytes"`     // bytes produced by the command
+	Lines        int64      `json:"lines"`         // lines in the stored log, as read back
 	StoredBytes  int64      `json:"stored_bytes"`  // compressed bytes on disk
 	OmittedBytes int64      `json:"omitted_bytes"` // bytes dropped from the middle of an oversized log
 	PinnedUntil  *time.Time `json:"pinned_until,omitempty"`
@@ -378,6 +379,10 @@ func newLogID(dir string) (string, error) {
 
 // ID returns the log's identifier.
 func (w *LogWriter) ID() string { return w.meta.ID }
+
+// SetLines records how many lines the stored log holds. The caller counts them
+// because only it knows how the stream was interleaved.
+func (w *LogWriter) SetLines(n int64) { w.meta.Lines = n }
 
 // Path returns the final path of the log once committed.
 func (w *LogWriter) Path() string { return filepath.Join(w.dir, w.meta.ID+".log.gz") }

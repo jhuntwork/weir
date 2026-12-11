@@ -101,6 +101,17 @@ Decision: `run` always writes a log. This depends on the garbage collection
 in 2.3 being in place before 2.1 ships.
 
 **2.1 Log-by-default for `run`.**
+
+*Status: partly done. Every `run` now stores its raw stdout and stderr (stderr
+lines prefixed `[stderr] `, in arrival order) and ends the response with a
+`full_output=log_query {...}` line when the response left something out. Flags
+`--log-dir` (default `$XDG_STATE_HOME/weir/logs`, `off` disables) and
+`--log-budget` exist. Not done: the response shaping below (small default
+budget, head plus tail plus stderr, ANSI and carriage-return cleanup, repeated
+line collapsing, `intent`). The response still returns the head only, within
+the existing `--max-lines` and `--max-bytes`. Also not done: keep draining to
+the log after the stream budget is hit, instead of killing the command; the
+error now at least references the partial log.*
 Every `run` writes full stdout and stderr to
 `<log-dir>/<UTC-timestamp>-<command>-<shortid>.log`, then returns the filtered
 and bounded view plus: the log path, total lines, total bytes, and whether the
@@ -137,6 +148,10 @@ Response shape, tuned for token spend:
   itself was cut.
 
 **2.2 `log_query` tool.**
+
+*Status: done for line ranges, grep with context, post-filters, and a `next`
+hint for paging. `log_list` is done. Not done: `intent`, and `log_pin`,
+`log_unpin`, `log_export`.*
 Apply the existing filters (`grep`, `grep_v`, `head`, `tail`, `sort`, `uniq`,
 `wc`, `jq`) to a saved log by path, with the same bounds as `run`. Only paths
 inside the log directory are accepted. Replaces rerunning a command to see a
@@ -149,12 +164,12 @@ else.
 **2.3 Log lifecycle and garbage collection.**
 
 *Status: the store and GC are implemented in `logstore.go` with tests in
-`logstore_test.go`. Not yet done: wiring into `run` (2.1), the `log_query`,
-`log_list`, `log_pin`, `log_unpin` and `log_export` tools, CLI flags for the
-config, the 5-minute sweep timer, and metrics output. Content-hash
-deduplication is deferred. Job references (`Ref`/`Unref`) are in-memory per
-process, so weir processes sharing a store rely on the 10-minute minimum age and
-on pins stored in the log metadata. 2.4 is where that matters.*
+`logstore_test.go`, and `run` uses them. The periodic sweep runs every 5
+minutes and at startup. Not yet done: pin, unpin and export tools, and metrics
+output. Content-hash deduplication is deferred. Job references
+(`Ref`/`Unref`) are in-memory per process, so weir processes sharing a store
+rely on the 10-minute minimum age and on pins stored in the log metadata. 2.4
+is where that matters.*
 This lands before 2.1, because always-logging is only acceptable with a
 bounded store. Fixed numbers break on real machines and workloads, so the
 limits adapt to the volume and to observed use. The fixed values below are
