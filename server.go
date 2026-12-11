@@ -7,7 +7,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
+	"time"
 )
+
+// asyncTools are the tools that can block for a long time. They run in their
+// own goroutines so a later request, such as job_cancel, is still served.
+// Every other request is handled inline, in arrival order, so a client may
+// pipeline dependent calls such as job_start then job_get.
+var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true}
+
+// maxInFlight bounds concurrently running async requests. When it is reached
+// the reader waits, which applies backpressure to the client.
+const maxInFlight = 16
+
+// shutdownDrain is how long in-flight requests may keep running after stdin
+// closes before they are cancelled.
+var shutdownDrain = 10 * time.Second
 
 // JSON-RPC 2.0 over stdio, per MCP spec.
 
@@ -71,6 +87,7 @@ type Server struct {
 	handlers map[string]toolHandler
 	metrics  *MetricsCollector
 	jobs     *JobManager
+	writeMu  sync.Mutex // serializes responses written by concurrent handlers
 }
 
 func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
@@ -92,13 +109,22 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 
 // Serve runs the JSON-RPC loop on stdin/stdout.
 func (s *Server) Serve(ctx context.Context) error {
+	return s.serve(ctx, os.Stdin, os.Stdout)
+}
+
+func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer s.jobs.Shutdown()
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(in)
 	const maxLineSize = 1 * 1024 * 1024
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, maxLineSize)
 
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var inFlight sync.WaitGroup
+	slots := make(chan struct{}, maxInFlight)
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -112,12 +138,52 @@ func (s *Server) Serve(ctx context.Context) error {
 			continue
 		}
 
-		s.handle(ctx, enc, &req)
+		if s.runsAsync(&req) {
+			slots <- struct{}{}
+			inFlight.Add(1)
+			go func() {
+				defer inFlight.Done()
+				defer func() { <-slots }()
+				s.handle(reqCtx, enc, &req)
+			}()
+			continue
+		}
+		s.handle(reqCtx, enc, &req)
 	}
-	if err := scanner.Err(); err != nil && err != io.EOF {
-		return fmt.Errorf("scan: %w", err)
+	scanErr := scanner.Err()
+
+	// Stdin is closed. Let in-flight requests answer, then cancel stragglers
+	// such as a long job_wait so shutdown is prompt.
+	drained := make(chan struct{})
+	go func() {
+		inFlight.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(shutdownDrain):
+		cancel()
+		<-drained
+	}
+
+	if scanErr != nil && scanErr != io.EOF {
+		return fmt.Errorf("scan: %w", scanErr)
 	}
 	return nil
+}
+
+// runsAsync reports whether a request is a tools/call for a tool that may block.
+func (s *Server) runsAsync(req *request) bool {
+	if req.Method != "tools/call" {
+		return false
+	}
+	var p struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return false
+	}
+	return asyncTools[p.Name]
 }
 
 func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
@@ -192,6 +258,8 @@ func boundedResponseBytes(resp response) []byte {
 }
 
 func (s *Server) writeResponse(enc *json.Encoder, resp response) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if err := enc.Encode(json.RawMessage(boundedResponseBytes(resp))); err != nil {
 		fmt.Fprintln(os.Stderr, "weir: write response:", err)
 	}
