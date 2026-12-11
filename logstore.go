@@ -534,6 +534,17 @@ func (g *gzipReadCloser) Close() error {
 
 // Open returns the decompressed log and marks it as recently used.
 func (s *LogStore) Open(id string) (io.ReadCloser, *LogMeta, error) {
+	return s.open(id, true)
+}
+
+// OpenQuiet returns the decompressed log without counting as a read. Weir uses
+// it to build a response from a log the caller has not asked to read, so the
+// log is not kept longer for being shown once.
+func (s *LogStore) OpenQuiet(id string) (io.ReadCloser, *LogMeta, error) {
+	return s.open(id, false)
+}
+
+func (s *LogStore) open(id string, touch bool) (io.ReadCloser, *LogMeta, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	m, err := s.findLocked(id)
@@ -549,8 +560,10 @@ func (s *LogStore) Open(id string) (io.ReadCloser, *LogMeta, error) {
 		_ = f.Close()
 		return nil, nil, err
 	}
-	m.LastAccess = s.env.Now().UTC()
-	_ = writeMeta(filepath.Join(s.cfg.Root, m.Project), m)
+	if touch {
+		m.LastAccess = s.env.Now().UTC()
+		_ = writeMeta(filepath.Join(s.cfg.Root, m.Project), m)
+	}
 	return &gzipReadCloser{Reader: zr, f: f}, m, nil
 }
 

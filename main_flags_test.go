@@ -48,3 +48,37 @@ func TestParseArgsRejectsBadLogBudget(t *testing.T) {
 		t.Fatal("--log-dir without a value should be rejected")
 	}
 }
+
+func TestParseArgsViewBudgetDefaultsWhenLoggingIsOn(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	cfg, _, err := parseArgs([]string{"--run-allow", "sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.ViewLines != defaultViewLines || cfg.Defaults.ViewBytes != defaultViewBytes {
+		t.Fatalf("view budget = %d lines, %d bytes", cfg.Defaults.ViewLines, cfg.Defaults.ViewBytes)
+	}
+	if cfg.Defaults.MaxOutputLines != 1000 {
+		t.Fatalf("the hard limit should stay at 1000, got %d", cfg.Defaults.MaxOutputLines)
+	}
+}
+
+func TestParseArgsExplicitLimitsBeatTheViewBudget(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--run-allow", "sh", "--max-lines", "300", "--max-bytes", "65536"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.ViewLines != 0 || cfg.Defaults.ViewBytes != 0 {
+		t.Fatalf("explicit limits must win, got view %d/%d", cfg.Defaults.ViewLines, cfg.Defaults.ViewBytes)
+	}
+}
+
+func TestParseArgsNoViewBudgetWithoutLogging(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--run-allow", "sh", "--log-dir", "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.ViewLines != 0 || cfg.Defaults.ViewBytes != 0 {
+		t.Fatal("a small budget needs a log behind it")
+	}
+}

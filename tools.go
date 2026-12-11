@@ -45,6 +45,14 @@ a swamp extension — not expanding the whitelist. Recurring capability belongs
 in structured, validated tooling rather than raw shell access.
 
 Allowed commands for this session: ` + strings.Join(allowed, ", ")
+	if s.logs != nil {
+		description += `
+
+Every run's full stdout and stderr is stored. When output is larger than the response
+budget, you get the start and the end (failures are usually at the end), the stderr lines
+that fell in between, and an exact log_query call for the omitted lines. Fetch what you need
+with log_query instead of rerunning the command.`
+	}
 
 	s.register(Tool{
 		Name:        "run",
@@ -294,12 +302,22 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		timeoutSec = *args.Timeout
 	}
 
-	// Determine final response limits after filters.
+	// Determine final response limits after filters. When a log store can hold
+	// the rest, the default budget is the small view budget. An explicit
+	// per-command limit or per-request value always wins.
 	maxLines := s.config.MaxOutputFor(basename)
+	maxBytes := s.config.Defaults.MaxOutputBytes
+	if s.logs != nil {
+		if v := s.config.Defaults.ViewLines; v > 0 && s.config.Commands[basename].MaxOutputLines == 0 {
+			maxLines = v
+		}
+		if v := s.config.Defaults.ViewBytes; v > 0 {
+			maxBytes = v
+		}
+	}
 	if args.MaxLines != nil {
 		maxLines = *args.MaxLines
 	}
-	maxBytes := s.config.Defaults.MaxOutputBytes
 	if args.MaxBytes != nil {
 		maxBytes = *args.MaxBytes
 	}
@@ -327,6 +345,9 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		return errorResult(err.Error() + logInfo.errorSuffix())
 	}
 	result.Log = logInfo
+	if logInfo != nil && result.Truncated && len(filters) == 0 {
+		s.shapeFromLog(result, logInfo, maxLines, maxBytes)
+	}
 
 	// Count output lines for metrics.
 	outputLines := countLines(result.Stdout)
@@ -534,8 +555,13 @@ func formatResult(r *RunResult) string {
 		meta = append(meta, fmt.Sprintf("exit_code=%d", r.ExitCode))
 	}
 	if r.Truncated {
-		meta = append(meta, "truncated=true (final output reached max_lines or max_bytes)")
+		if r.Shaped {
+			meta = append(meta, "truncated=true (output exceeded the response budget; the start and end are shown)")
+		} else {
+			meta = append(meta, "truncated=true (final output reached max_lines or max_bytes)")
+		}
 	}
+	meta = append(meta, r.ViewNotes...)
 	if r.StderrTruncated {
 		meta = append(meta, "stderr_truncated=true (stderr reached max_stream_bytes)")
 	}

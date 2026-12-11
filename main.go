@@ -15,6 +15,10 @@ const (
 	defaultMaxOutputBytes = 1 * 1024 * 1024
 	defaultMaxStreamBytes = 32 * 1024 * 1024
 	defaultMaxFindResults = 1000
+
+	// Default response budget for run when a log backs the rest of the output.
+	defaultViewLines = 40
+	defaultViewBytes = 4096
 )
 
 func main() {
@@ -106,6 +110,7 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	metricsRetention := 30 * 24 * time.Hour
 	logDir := defaultLogDir()
 	logBudget := 0
+	maxLinesSet, maxBytesSet := false, false
 
 	for i := 0; i < len(args); i++ {
 		flag := args[i]
@@ -144,8 +149,10 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 				timeout = n
 			case "--max-lines":
 				maxLines = n
+				maxLinesSet = true
 			case "--max-bytes":
 				maxBytes = n
+				maxBytesSet = true
 			case "--max-stream-bytes":
 				maxStreamBytes = n
 			case "--max-find-results":
@@ -197,6 +204,14 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	}
 	if logDir != "" && logDir != "off" {
 		cfg.Logs = LogStoreConfig{Root: logDir, BudgetBytes: int64(logBudget)}
+		// With a log behind every response, the default budget can be small.
+		// An explicit --max-lines or --max-bytes keeps its meaning.
+		if !maxLinesSet {
+			cfg.Defaults.ViewLines = defaultViewLines
+		}
+		if !maxBytesSet {
+			cfg.Defaults.ViewBytes = defaultViewBytes
+		}
 	}
 	for _, entry := range strings.Split(allowList, ",") {
 		entry = strings.TrimSpace(entry)

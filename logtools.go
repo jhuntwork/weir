@@ -74,6 +74,31 @@ func finishRunLog(rl *runLog, result *RunResult, execErr error) *RunLogInfo {
 	return &RunLogInfo{ID: meta.ID, Lines: meta.Lines, RawBytes: meta.RawBytes, OmittedBytes: meta.OmittedBytes, Fit: fit}
 }
 
+// shapeFromLog replaces a head-only response with a head-and-tail view built
+// from the stored log. It leaves the result alone if the log cannot be read.
+func (s *Server) shapeFromLog(result *RunResult, info *RunLogInfo, maxLines, maxBytes int) {
+	rc, _, err := s.logs.OpenQuiet(info.ID)
+	if err != nil {
+		return
+	}
+	defer rc.Close()
+	data, err := readAllBounded(rc, s.streamCap())
+	if err != nil {
+		return
+	}
+	v := buildView(string(data), maxLines, maxBytes, info.ID)
+	result.Stdout = v.Body
+	result.Stderr = "" // stderr is inline in the view, or listed in the notes
+	result.StderrTruncated = false
+	result.ViewNotes = v.Notes
+	result.Shaped = true
+	if !v.Omitted && v.Clipped == 0 {
+		// Cleaning and folding made everything fit, so nothing is missing.
+		result.Truncated = false
+		info.Fit = true
+	}
+}
+
 // logProject names the project a command ran in.
 func logProject(cwd string) string {
 	if cwd == "" {

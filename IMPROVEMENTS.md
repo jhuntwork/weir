@@ -102,16 +102,30 @@ in 2.3 being in place before 2.1 ships.
 
 **2.1 Log-by-default for `run`.**
 
-*Status: partly done. Every `run` now stores its raw stdout and stderr (stderr
-lines prefixed `[stderr] `, in arrival order) and ends the response with a
-`full_output=log_query {...}` line when the response left something out. Flags
-`--log-dir` (default `$XDG_STATE_HOME/weir/logs`, `off` disables) and
-`--log-budget` exist. Not done: the response shaping below (small default
-budget, head plus tail plus stderr, ANSI and carriage-return cleanup, repeated
-line collapsing, `intent`). The response still returns the head only, within
-the existing `--max-lines` and `--max-bytes`. Also not done: keep draining to
-the log after the stream budget is hit, instead of killing the command; the
-error now at least references the partial log.*
+*Status: mostly done. Every `run` stores its raw stdout and stderr (stderr
+lines prefixed `[stderr] `, in arrival order). When a log backs the response
+and no filters were requested, a response over budget is built from the log:
+the first third of the lines, a marker with the exact `log_query` call for the
+omitted range, then the rest of the budget from the end. Stderr lines that fall
+in the omitted middle are listed with their line numbers. ANSI escapes and
+carriage-return progress are removed, and runs of three or more identical lines
+fold into one line with a count. Over-long lines are clipped with the cut size
+stated. The default budget is 40 lines or 4 KiB (`defaultViewLines`,
+`defaultViewBytes`) and applies only when a log store is on and neither
+`--max-lines`/`--max-bytes` nor a per-request value is set, so a response is
+never cut without a way to read the rest. The hard limits stay at 1000 lines
+and 1 MiB. Flags `--log-dir` (default `$XDG_STATE_HOME/weir/logs`, `off`
+disables) and `--log-budget` exist.
+
+Not done:
+- `intent` (`status`, `inspect`, `full`).
+- Cleanup and folding of output that already fits the budget. Only over-budget
+  responses are cleaned today.
+- Filtered responses stay head-only, as the caller asked for those filters.
+- Keep draining to the log after the stream budget is hit, instead of killing
+  the command. The error now at least references the partial log.
+- The log path is not shown in responses (the file is gzip). `log_list` is the
+  place for it if wanted.*
 Every `run` writes full stdout and stderr to
 `<log-dir>/<UTC-timestamp>-<command>-<shortid>.log`, then returns the filtered
 and bounded view plus: the log path, total lines, total bytes, and whether the

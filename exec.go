@@ -21,6 +21,8 @@ type RunResult struct {
 	Filtered        bool        `json:"filtered,omitempty"`
 	Truncated       bool        `json:"truncated,omitempty"`
 	StderrTruncated bool        `json:"stderr_truncated,omitempty"`
+	Shaped          bool        `json:"-"` // Stdout is a head-and-tail view built from the log
+	ViewNotes       []string    `json:"-"`
 	Log             *RunLogInfo `json:"-"`
 }
 

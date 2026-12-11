@@ -40,6 +40,13 @@ type DefaultConfig struct {
 	MaxStreamBytes int
 	MaxFindResults int
 	Timeout        int
+
+	// ViewLines and ViewBytes are the default response budget for run and
+	// log_query when a log store can hold the rest. Zero means unset. They are
+	// separate from MaxOutput* so a small response budget does not shrink find
+	// results or job logs.
+	ViewLines int
+	ViewBytes int
 }
 
 // IsAllowed checks whether a command basename is in the whitelist.
