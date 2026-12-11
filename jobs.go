@@ -246,6 +246,10 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	} else if ctx.Err() == context.DeadlineExceeded {
 		state = JobFailed
 		message = "job timed out"
+	} else if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// The job exited 0 but a descendant kept its output pipes open, so
+		// later output from that descendant is not captured.
+		message = "job exited 0; a descendant process still holds its output pipes and later output is not captured"
 	} else if err != nil {
 		state = JobFailed
 		message = err.Error()
@@ -384,8 +388,10 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 	}
 	r.job.State = JobCancellationRequested
 	_ = m.persistLocked(r.job)
-	if r.cmd != nil {
-		_ = terminateProcessTree(r.cmd)
+	// Cancelling the context sends SIGTERM to the process group, then SIGKILL
+	// after the grace period (see configureProcessTree).
+	if r.cancel != nil {
+		r.cancel()
 	}
 	done := r.done
 	m.mu.Unlock()
@@ -425,9 +431,15 @@ func (m *JobManager) Shutdown() {
 		}
 	}
 	m.mu.Unlock()
+	var wg sync.WaitGroup
 	for _, id := range ids {
-		_, _ = m.Cancel(id)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = m.Cancel(id)
+		}()
 	}
+	wg.Wait()
 }
 
 func (m *JobManager) persistLocked(job *Job) error {
