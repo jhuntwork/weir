@@ -13,6 +13,26 @@ Weir remains a routing and ergonomics layer. It is not a security boundary.
 The policy items below reduce accidental misuse; they do not claim to stop a
 determined caller.
 
+## Design stance
+
+Weir is for any engineer working with an agent, under any model or harness that
+speaks MCP. It must not depend on one project's conventions or one agent's
+instruction file.
+
+- **Self-describing responses.** Every truncation, denial and log reference
+  states what happened and the exact call that gets the rest. A model that
+  ignores or never saw a rules file still gets the right next step from the
+  tool result itself.
+- **No special files.** Weir does not read or write `HANDOFF.md`, `CLAUDE.md`
+  or any harness-specific path by default. Anything project-specific is an
+  explicit flag or config entry.
+- **Sensible defaults, per-user and per-project.** State lives in the user's
+  state directory, namespaced by project. A project can opt into a different
+  location.
+- **Explicit over inferred.** Retention is driven by signals weir can observe
+  itself (exit status, access, job references, explicit pins), never by parsing
+  other tools' files.
+
 ## Findings this plan responds to
 
 | # | Finding | Evidence |
@@ -66,7 +86,7 @@ command line before killing anything.
 
 ### Phase 2: output as logs, not pipes (F9, F7)
 
-**Design goals (decided with Jeremy).** Pipes and filters are the usual way an
+**Design goals.** Pipes and filters are the usual way an
 agent limits tokens and disk, and they do it by discarding evidence. Weir
 captures first and filters second, and holds three budgets at once:
 
@@ -87,12 +107,19 @@ and bounded view plus: the log path, total lines, total bytes, and whether the
 response was truncated. A wrong `head` length no longer needs a rerun.
 
 Response shape, tuned for token spend:
-- Default budget is small (start at 40 lines or 4 KiB, whichever is hit
-  first). Callers can raise it per request.
+- The response budget is a server default (start at 40 lines or 4 KiB,
+  whichever is hit first), settable per client and per request. Weir cannot
+  see how much context the agent has left, so the budget is configuration, not
+  something weir guesses.
+- Optional `intent`: `status` returns exit code, counts and error lines only;
+  `inspect` (default) returns head, tail and errors; `full` returns everything
+  up to a hard response cap. This replaces guessing a `head` length.
 - When output exceeds the budget, return the first lines, the last lines, and
   every stderr line (bounded), with a marker such as
-  `[... 1,812 lines omitted; log: work/logs/20261211T160037Z-terraform-a1b2.log]`.
+  `[... 1,812 lines omitted; full output: /home/u/.local/state/weir/logs/myproj-3f9a/20261211T160037Z-terraform-a1b2.log. Fetch more with log_query {id: "a1b2", lines: "1-200"}]`.
   Errors usually sit at the end, and a head-only view is what causes reruns.
+- Responses that omit output include a `next` cursor. Passing it to `log_query`
+  returns the next chunk, so reading a long log needs no line arithmetic.
 - Strip ANSI escapes and collapse carriage-return progress output in the
   response. The log keeps the raw bytes.
 - Collapse runs of identical lines in the response (`line (x214)`). The log
@@ -100,14 +127,14 @@ Response shape, tuned for token spend:
 - Include exit code, duration, and line and byte totals on every response.
 - Output that fits the budget is returned whole with no omission marker, so
   the common small case costs no extra tokens.
-- New flag `--log-dir`, default `./work` relative to the request `cwd` when
-  that directory exists, otherwise the weir state directory.
+- New flag `--log-dir`. Default is `$XDG_STATE_HOME/weir/logs` (falling back
+  to `~/.local/state/weir/logs`), with one subdirectory per project, keyed by
+  the request's git root or, outside a repository, its `cwd`. A project that
+  wants logs inside its own tree (for example `./work`) sets `--log-dir`.
 - Stdout and stderr go to one file with a stream marker, so order is kept.
 - The stream budget (`--max-stream-bytes`) still applies to what is held in
-  memory. The on-disk log has its own cap (`--max-log-bytes`, default 64 MiB),
-  and the response says when the log itself was cut.
-- Open question: whether a log written under `./work/` counts as the shared
-  state that `CLAUDE.md` requires. Assumed yes.
+  memory. On-disk size limits are in 2.3, and the response says when the log
+  itself was cut.
 
 **2.2 `log_query` tool.**
 Apply the existing filters (`grep`, `grep_v`, `head`, `tail`, `sort`, `uniq`,
@@ -121,34 +148,67 @@ else.
 
 **2.3 Log lifecycle and garbage collection.**
 This lands before 2.1, because always-logging is only acceptable with a
-bounded store.
-- **Tiered retention by value of the evidence:**
-  - Success where the full output fit the response: keep 1 hour. The caller
-    already saw all of it.
-  - Success where output was cut from the response: keep 24 hours.
-  - Non-zero exit, timeout, or cancelled: keep 7 days.
-  - Defaults are flags (`--log-ttl-fit`, `--log-ttl-cut`, `--log-ttl-fail`).
-- **Hard disk ceiling** (`--log-max-total`, default 256 MiB). When exceeded,
-  evict oldest-first within the lowest tier first, so successes go before
-  failures. The ceiling is enforced after every write, not only on a timer.
-- **Per-log cap** (`--max-log-bytes`, default 32 MiB). Past the cap, keep the
-  first 8 MiB and a rolling last 8 MiB, and record the gap with a marker line
-  and byte count. A runaway command cannot fill the disk, and both the start
-  and the end remain.
-- **Compression:** gzip logs older than 10 minutes. `log_query` reads them
-  transparently. Text compresses roughly 10x, which makes the ceiling hold
-  several times more evidence.
+bounded store. Fixed numbers break on real machines and workloads, so the
+limits adapt to the volume and to observed use. The fixed values below are
+safety rails that should rarely trigger, not the policy.
+- **Disk budget is a share of free space.** The ceiling is a fraction of the
+  free space on the log volume (default 2%), clamped between a floor (64 MiB)
+  and a maximum (4 GiB), and recomputed on every sweep. A small disk gets a
+  small store and a large one gets room.
+- **Watermarks.** Eviction starts when usage passes the high mark (100% of
+  budget) and stops at the low mark (80%), so GC does not run on every write.
+  Usage is also checked after each write, so a burst cannot overshoot far.
+- **Eviction by keep-score, not age alone.** Each log gets a score from
+  signals weir observes: non-zero exit or timeout (higher), recent `log_query`
+  access (higher), small size (higher), whether the whole output already fit
+  the response (lower, since the caller saw it all), and age (lower). The
+  lowest-scoring logs go first. Reading a log refreshes it, so evidence in
+  active use does not expire mid-investigation.
+- **Minimum retention floor.** Nothing is evicted within 10 minutes of being
+  written, and the most recent 20 logs per project are always kept, whatever
+  the score.
+- **Per-project share.** Each project gets its own slice of the budget, so one
+  noisy project cannot evict another's evidence. Unused share is lendable and
+  reclaimed on demand.
+- **Compress on write.** Logs are gzip-compressed as they stream and the size
+  limits count compressed bytes. Repetitive output such as progress and retry
+  loops shrinks sharply. `log_query` reads logs transparently. Identical
+  outputs share storage by content hash.
+- **One oversized log degrades gracefully.** If a single log would exceed a
+  fair share (default one quarter of its project's budget), keep its first 8
+  MiB and a rolling last 8 MiB, record the gap with a marker line and byte
+  count, and say so in the response. It never evicts everyone else's evidence
+  to make room. The 8 MiB values are rails and scale down with the budget.
+- **Soft ceiling for protected logs.** Pinned and job-referenced logs may push
+  usage over the budget. `log_list` and the metrics flag it rather than
+  deleting protected data.
+- **Calibration from use.** Metrics track bytes written per day and the 95th
+  percentile log size. A later change can derive the default budget from about
+  a day of recent writes, within the free-space clamp. Not in the first
+  version, since it needs real usage data.
 - **No empty logs:** commands that produce no output write no file. The
   response still carries the exit code and duration.
-- **Pinning:** a log is never evicted while a non-terminal job references it.
-  `log_pin` / `log_unpin` let the agent keep a log that backs a finding in
-  `HANDOFF.md` past its TTL, with a cap on total pinned bytes.
+- **Retention signals, all observed by weir itself:** non-zero exit or
+  timeout, recent `log_query` access, a reference from a non-terminal job, and
+  an explicit pin. A log is never evicted while a non-terminal job references
+  it.
+- **Pinning is explicit:** `log_pin` / `log_unpin`, or `pin: true` on `run`.
+  A pin expires (default 7 days, renewable) so forgotten pins cannot leak
+  disk, and total pinned bytes are capped. Weir does not inspect other files
+  to decide what to keep.
+- **Export:** `log_export` copies a log to a path the user chooses, outside
+  garbage collection, for evidence that belongs in an issue, PR, or ticket.
 - **When it runs:** at startup, after each write, and on a 5-minute timer.
   Eviction removes the file and its index entry together. A crash mid-write
   leaves a `.tmp` file that the next sweep removes.
-- `log_list` returns recent logs with command, exit code, size, tier, and age.
+- `log_list` returns recent logs with command, exit code, size, score, and age,
+  plus a short reason each log is being kept (for example "failed", "pinned",
+  "read 3m ago"), so a surprising eviction can be explained.
 - Metrics record bytes written, bytes evicted, and the current total, so the
-  ceiling can be checked against real use.
+  budget can be checked against real use.
+- **Testing:** the clock and the disk-stat call are injected, so eviction order,
+  watermarks, the floor, and per-project shares are tested deterministically
+  with a fake clock and fake volume sizes.
 
 **2.4 Jobs share the log store (F7).**
 Job stdout and stderr stream to the same on-disk log format as `run` as they
@@ -179,12 +239,12 @@ Default recommended config updated in the README.
 - Denied keys return the same Swamp-first style feedback as a denied command.
 
 **3.4 Rule-aware denial messages.**
-A denial may cite the project rule it conflicts with. Weir reads an optional
-`--rules-file` (for example `CLAUDE.md`) and a small `weir-rules.json` mapping
-patterns to the quoted rule line. Examples: writes to `/tmp` map to "Put logs
-and scratch files in `./work/`"; `find /` maps to "Never run `find /` or other
-host-wide searches. Ask instead." Keep this optional and data-driven so weir
-stays free of hardcoded project text.
+A denial may carry a configured explanation. Weir reads an optional
+`--rules-file` of pattern-to-message entries (JSON). Weir ships no project
+text. Example entries a team might write: writes to `/tmp` map to "Put scratch
+files under the project's work directory"; `find /` maps to "Host-wide searches
+are not allowed. Ask for a narrower path." The default denial text for `find /`
+and the other built-in checks is generic and does not need this file.
 
 **3.5 Writes outside the project.**
 For allowed commands with a known output flag (`git diff --output`, `rg`
@@ -230,8 +290,8 @@ Each item ships with a failing test first, run with `-race`, as one commit.
 
 ## Open questions for Jeremy
 
-1. Is `./work/` the right default log location, or should logs live in the
-   weir state directory and be linked from `./work/`?
+1. Default log location: per-user state directory with one subdirectory per
+   project (as now planned), or inside the project tree by default?
 2. ~~Should `run` auto-log every call?~~ Decided: always, provided garbage
    collection (2.3) ships first. See the Phase 2 design goals.
 3. For 1.4, accept a startup sweep of stale process groups, or leave orphans as
