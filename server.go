@@ -110,6 +110,7 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 			fmt.Fprintf(os.Stderr, "[weir] log store disabled: %v\n", err)
 		} else {
 			s.logs = logs
+			s.jobs.UseLogs(logs)
 		}
 	}
 	s.registerTools()

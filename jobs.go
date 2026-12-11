@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -50,6 +52,7 @@ type Job struct {
 	Stderr         string     `json:"stderr,omitempty"`
 	StdoutCut      bool       `json:"stdout_truncated,omitempty"`
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
+	LogID          string     `json:"log_id,omitempty"` // full output in the log store, set when the job ends
 }
 
 type jobRuntime struct {
@@ -60,45 +63,92 @@ type jobRuntime struct {
 	stdout *jobLog
 	stderr *jobLog
 	env    map[string]string
+	runlog *runLog // streams the job's output into the log store; nil when logging is off
 }
 
+// jobLog captures a job's output in memory within a fixed limit. It keeps the
+// first half and the newest half, because the latest output is what a caller
+// watching a job needs. The complete output also goes to the log store.
 type jobLog struct {
 	mu        sync.Mutex
-	buf       []byte
-	limit     int
-	truncated bool
+	head      []byte
+	headLimit int
+	tail      *tailRing
+}
+
+func newJobLog(limit int) *jobLog {
+	head := limit / 2
+	return &jobLog{headLimit: head, tail: &tailRing{buf: make([]byte, limit-head)}}
 }
 
 func (l *jobLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if remaining := l.limit - len(l.buf); remaining > 0 {
-		if len(p) > remaining {
-			l.buf = append(l.buf, p[:remaining]...)
-			l.truncated = true
-		} else {
-			l.buf = append(l.buf, p...)
+	n := len(p)
+	if room := l.headLimit - len(l.head); room > 0 {
+		k := room
+		if k > len(p) {
+			k = len(p)
 		}
-	} else {
-		l.truncated = true
+		l.head = append(l.head, p[:k]...)
+		p = p[k:]
 	}
-	return len(p), nil
+	if len(p) > 0 {
+		l.tail.write(p)
+	}
+	return n, nil
 }
 
 func (l *jobLog) snapshot() (string, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return string(l.buf), l.truncated
+	if l.tail.dropped == 0 {
+		return string(l.head) + string(l.tail.bytes()), false
+	}
+	return fmt.Sprintf("%s\n[weir: %d bytes omitted from this log]\n%s", l.head, l.tail.dropped, l.tail.bytes()), true
 }
 
 type JobManager struct {
 	cfg     *Config
 	root    string
+	logs    *LogStore // optional; when set, every job's full output is stored
 	mu      sync.Mutex
 	jobs    map[string]*jobRuntime
 	pending []string
 	running int
 	closed  bool
+}
+
+// UseLogs makes every job store its full output in the log store. Call it
+// before starting jobs.
+func (m *JobManager) UseLogs(store *LogStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = store
+}
+
+// finishJobLog stores a job's output and returns the log id, or "" when the
+// job printed nothing or the log could not be stored.
+func finishJobLog(rl *runLog, waitErr error) string {
+	if rl == nil {
+		return ""
+	}
+	exit := 0
+	if waitErr != nil {
+		exit = -1
+		if ee, ok := waitErr.(*exec.ExitError); ok {
+			exit = ee.ExitCode()
+		}
+	}
+	meta, err := rl.finish(exit, waitErr != nil, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[weir] job log not stored: %v\n", err)
+		return ""
+	}
+	if meta == nil {
+		return ""
+	}
+	return meta.ID
 }
 
 func NewJobManager(cfg *Config) (*JobManager, error) {
@@ -173,7 +223,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	now := time.Now().UTC()
 	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: timeout, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now}
-	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: &jobLog{limit: m.cfg.Jobs.LogBytes}, stderr: &jobLog{limit: m.cfg.Jobs.LogBytes}, env: copyEnv(env)}
+	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: newJobLog(m.cfg.Jobs.LogBytes), stderr: newJobLog(m.cfg.Jobs.LogBytes), env: copyEnv(env)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -226,8 +276,18 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Stdout, cmd.Stderr = r.stdout, r.stderr
+	if m.logs != nil {
+		if rl := newRunLog(m.logs, logProject(r.job.Cwd), strings.Join(r.job.Argv, " ")); rl != nil {
+			r.runlog = rl
+			cmd.Stdout = io.MultiWriter(r.stdout, writerFunc(rl.writeStdout))
+			cmd.Stderr = io.MultiWriter(r.stderr, writerFunc(rl.writeStderr))
+		}
+	}
 	r.cmd = cmd
 	if err := cmd.Start(); err != nil {
+		if r.runlog != nil {
+			r.runlog.w.Abort()
+		}
 		m.finishLocked(r, JobFailed, nil, "start: "+err.Error())
 		m.mu.Unlock()
 		return
@@ -237,7 +297,11 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	m.mu.Unlock()
 
 	err := cmd.Wait()
+	// Store the output before the job is marked finished, so anyone woken by
+	// the state change can already see the log id.
+	logID := finishJobLog(r.runlog, err)
 	m.mu.Lock()
+	r.job.LogID = logID
 	state := JobSucceeded
 	var exit *int
 	message := ""

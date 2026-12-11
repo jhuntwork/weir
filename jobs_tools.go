@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func objectSchema(properties map[string]any, required ...string) map[string]any {
@@ -43,6 +44,7 @@ type jobMetadata struct {
 	TerminalError  string     `json:"terminal_error,omitempty"`
 	StdoutCut      bool       `json:"stdout_truncated,omitempty"`
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
+	LogID          string     `json:"log_id,omitempty"`
 }
 
 func metadataFor(job *Job) *jobMetadata {
@@ -66,6 +68,7 @@ func metadataFor(job *Job) *jobMetadata {
 		TerminalError:  job.TerminalError,
 		StdoutCut:      job.StdoutCut,
 		StderrCut:      job.StderrCut,
+		LogID:          job.LogID,
 	}
 }
 
@@ -73,22 +76,27 @@ func metadataText(job *Job) *ToolResult {
 	return jobText(metadataFor(job))
 }
 
+// boundJobLog keeps the most recent lines and bytes of a captured log. A caller
+// watching a job wants what it printed last.
 func boundJobLog(value string, maxBytes, maxLines int) (string, bool) {
 	truncated := false
-	if countLines(value) > maxLines {
-		end := 0
-		for lines := 0; lines < maxLines; lines++ {
-			relative := strings.IndexByte(value[end:], byte(10))
+	if total := countLines(value); total > maxLines {
+		start := 0
+		for skipped := 0; skipped < total-maxLines; skipped++ {
+			relative := strings.IndexByte(value[start:], byte(10))
 			if relative < 0 {
 				break
 			}
-			end += relative + 1
+			start += relative + 1
 		}
-		value = value[:end]
+		value = value[start:]
 		truncated = true
 	}
 	if len(value) > maxBytes {
-		value = value[:maxBytes]
+		value = value[len(value)-maxBytes:]
+		for len(value) > 0 && !utf8.RuneStart(value[0]) {
+			value = value[1:]
+		}
 		truncated = true
 	}
 	return value, truncated
@@ -106,7 +114,7 @@ func (s *Server) registerJobTools() {
 		"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobListLimit},
 		"offset": map[string]any{"type": "integer", "minimum": 0},
 	})}, s.handleJobList)
-	s.register(Tool{Name: "job_logs", Description: "Read explicitly bounded captured stdout and stderr for one job, with capture and response truncation flags.", InputSchema: objectSchema(map[string]any{
+	s.register(Tool{Name: "job_logs", Description: "Read the most recent captured stdout and stderr of one job (the last lines and bytes, within explicit bounds), with capture and response truncation flags. While a job runs this is the live tail. When it ends, the complete output is stored and the response carries a log_id: use log_query to search it or read any line range.", InputSchema: objectSchema(map[string]any{
 		"id":        map[string]any{"type": "string"},
 		"max_bytes": map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobLogBytes},
 		"max_lines": map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobLogLines},
@@ -250,18 +258,24 @@ func (s *Server) handleJobLogs(_ context.Context, params json.RawMessage) *ToolR
 	}
 	stdout, stdoutResponseCut := boundJobLog(j.Stdout, maxBytes, maxLines)
 	stderr, stderrResponseCut := boundJobLog(j.Stderr, maxBytes, maxLines)
-	return jobText(map[string]any{
+	response := map[string]any{
 		"id":                        j.ID,
 		"state":                     j.State,
 		"stdout":                    stdout,
 		"stderr":                    stderr,
+		"view":                      "the most recent output",
 		"stdout_truncated":          j.StdoutCut,
 		"stderr_truncated":          j.StderrCut,
 		"stdout_response_truncated": stdoutResponseCut,
 		"stderr_response_truncated": stderrResponseCut,
 		"max_bytes":                 maxBytes,
 		"max_lines":                 maxLines,
-	})
+	}
+	if j.LogID != "" {
+		response["log_id"] = j.LogID
+		response["full_output"] = fmt.Sprintf("log_query {\"id\":%q}", j.LogID)
+	}
+	return jobText(response)
 }
 func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *ToolResult {
 	id, err := decodeJobID(params)

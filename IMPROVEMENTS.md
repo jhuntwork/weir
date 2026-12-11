@@ -261,6 +261,28 @@ safety rails that should rarely trigger, not the policy.
   with a fake clock and fake volume sizes.
 
 **2.4 Jobs share the log store (F7).**
+
+*Status: done, with one change from the design below. A job's output is
+streamed into the store as it is produced and committed when the job ends,
+before the job is marked finished, so `job_wait` returns with the `log_id`. A
+failed or cancelled job is stored as failed and kept longer. The in-memory
+capture now keeps the first half and the newest half (it used to keep only the
+start), and `job_logs` returns the most recent lines and bytes, so a running job
+shows its live tail. A finished job's `job_logs` response carries `log_id` and
+the `log_query` call for the full output. Lifecycle responses (`job_get`,
+`job_wait`, `job_list`, `job_cancel`) carry `log_id` but still never include
+captured output.*
+
+*Changed from the design: the log is readable only after the job ends. While
+the job runs the in-memory tail is the source, because a half-written gzip log
+cannot be read back. A weir crash mid-job therefore loses that job's output:
+the job is recorded as interrupted with no log, because its record only gets
+its output when it finishes. The
+`Ref`/`Unref` hooks in the store turned out to be unnecessary for this, because
+a log is committed only when the job is already finished. They are unused and
+can be removed.*
+
+Original design:
 Job stdout and stderr stream to the same on-disk log format as `run` as they
 are produced, instead of living in memory until the job ends. `job_logs` reads
 the tail of the file. This also removes the head-only truncation, and logs
