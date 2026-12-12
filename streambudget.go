@@ -75,17 +75,17 @@ func (e *filterFailureError) Error() string {
 
 // drainOutput keeps reading a command's stdout, which feeds the log, until it
 // ends, so the command can finish normally.
-func drainOutput(ctx context.Context, cmd *exec.Cmd, stdout io.Reader, timeoutSec int) drainOutcome {
+func drainOutput(ctx context.Context, cmd *exec.Cmd, wait func() error, stdout io.Reader, timeoutSec int) drainOutcome {
 	o := drainOutcome{TimeoutSec: timeoutSec}
 	if _, err := io.CopyN(io.Discard, stdout, drainCeiling); err == nil {
 		// More than the ceiling is still coming.
 		_ = terminateProcessTree(cmd)
-		_ = cmd.Wait()
+		_ = wait()
 		o.Killed, o.ExitCode = true, -1
 		return o
 	}
 	// EOF, or the pipe closed because the command ended or was cancelled.
-	waitErr := cmd.Wait()
+	waitErr := wait()
 	switch {
 	case ctx.Err() == context.DeadlineExceeded:
 		o.TimedOut, o.ExitCode = true, -1

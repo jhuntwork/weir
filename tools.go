@@ -79,6 +79,14 @@ long; only a timeout you set stops it.`, wait.Seconds())
 					"description":          "Optional environment variables to set for the command.",
 					"additionalProperties": map[string]any{"type": "string"},
 				},
+				"merge_stderr": map[string]any{
+					"type":        "boolean",
+					"description": "Send stderr down the same stream as stdout, in the order the command wrote them, so filters see both. This is what `2>&1` means. Default false: stderr is shown separately.",
+				},
+				"stdin": map[string]any{
+					"type":        "string",
+					"description": "Text for the command to read on standard input, for example a script for an interpreter that reads one (`python3 -`). This is what a here-document gives.",
+				},
 				"filters": map[string]any{
 					"type":        "array",
 					"description": "Optional ordered list of output filters, applied left-to-right.",
@@ -171,6 +179,11 @@ type runArgs struct {
 	Timeout  *int              `json:"timeout,omitempty"`
 	MaxLines *int              `json:"max_lines,omitempty"`
 	MaxBytes *int              `json:"max_bytes,omitempty"`
+
+	// MergeStderr is `2>&1`: filters see stdout and stderr as one stream.
+	MergeStderr bool `json:"merge_stderr,omitempty"`
+	// Stdin is text for the command to read, as a here-document would give it.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 type filterArg struct {
@@ -284,10 +297,12 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 
 	// Build Parsed struct for Execute.
 	parsed := &Parsed{
-		Env:     args.Env,
-		Command: parts[0],
-		Args:    parts[1:],
-		Filters: filters,
+		Env:         args.Env,
+		Command:     parts[0],
+		Args:        parts[1:],
+		Filters:     filters,
+		MergeStderr: args.MergeStderr,
+		Stdin:       args.Stdin,
 	}
 
 	// Determine timeout.

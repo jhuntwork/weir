@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -100,6 +101,9 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	}
 
 	cmd := exec.CommandContext(ctx, binPath, p.Args...)
+	if p.Stdin != "" {
+		cmd.Stdin = strings.NewReader(p.Stdin)
+	}
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
@@ -117,21 +121,41 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	cmd.Env = env
 
 	stderr := &limitedBuffer{limit: maxStreamBytes}
-	cmd.Stderr = stderr
-	if sinks.Stderr != nil {
-		cmd.Stderr = io.MultiWriter(stderr, sinks.Stderr)
-	}
-	stdoutPipe, err := cmd.StdoutPipe()
+
+	// Weir owns the stdout pipe, so one pipe can carry both streams (`2>&1`) and a
+	// background process that keeps the pipe open cannot hold the response
+	// hostage after the command itself has exited.
+	pr, pw, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("stdout pipe: %w", err)
 	}
-	var stdout io.Reader = stdoutPipe
+	defer pr.Close()
+	cmd.Stdout = pw
+	if p.MergeStderr {
+		cmd.Stderr = pw // one pipe for both: the kernel keeps the order they were written
+	} else {
+		cmd.Stderr = stderr
+		if sinks.Stderr != nil {
+			cmd.Stderr = io.MultiWriter(stderr, sinks.Stderr)
+		}
+	}
+	var stdout io.Reader = &eofOnClose{pr}
 	if sinks.Stdout != nil {
-		stdout = io.TeeReader(stdoutPipe, sinks.Stdout)
+		stdout = io.TeeReader(stdout, sinks.Stdout)
 	}
 	if err := cmd.Start(); err != nil {
+		_ = pw.Close()
 		return nil, fmt.Errorf("start: %w", err)
 	}
+	_ = pw.Close() // the child holds the write end now
+	wait := sync.OnceValue(cmd.Wait)
+	go func() {
+		_ = wait()
+		// Anything still holding the pipe after this is not the command. Give the
+		// reader a moment to take what is already buffered, then let go.
+		time.Sleep(readerGraceAfterExit)
+		_ = pr.Close()
+	}()
 
 	var output string
 	var truncated bool
@@ -165,7 +189,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 			// The output is being stored, so neither a response budget nor a
 			// failing filter is a reason to kill the command. Let it finish and
 			// say so.
-			o := drainOutput(ctx, cmd, stdout, timeoutSec)
+			o := drainOutput(ctx, cmd, wait, stdout, timeoutSec)
 			if errors.Is(err, ErrStreamLimit) {
 				return nil, &streamBudgetError{Budget: maxStreamBytes, Drained: true, drainOutcome: o}
 			}
@@ -174,7 +198,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		// Without a log nothing keeps the output, so stop the child rather than
 		// leaving a writer blocked on stdout while this request holds the loop.
 		_ = terminateProcessTree(cmd)
-		_ = cmd.Wait()
+		_ = wait()
 		if errors.Is(err, ErrStreamLimit) {
 			return nil, &streamBudgetError{Budget: maxStreamBytes}
 		}
@@ -185,12 +209,23 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	// would hang until its timeout. Read what is left.
 	if _, copyErr := io.CopyN(io.Discard, stdout, drainCeiling); copyErr == nil {
 		_ = terminateProcessTree(cmd)
-		_ = cmd.Wait()
+		_ = wait()
 		return nil, &streamBudgetError{Budget: maxStreamBytes, Drained: true, drainOutcome: drainOutcome{Killed: true, ExitCode: -1, TimeoutSec: timeoutSec}}
 	}
 
-	err = cmd.Wait()
+	err = wait()
 	exitCode := 0
+	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil {
+		// The command exited, but a background process still holds its output
+		// pipe. The command's own status is what matters. What the background
+		// process prints later is not captured, and the response says so.
+		viewNotes = append(viewNotes, "a background process still holds this command's output pipe; anything it prints later is not captured")
+		if cmd.ProcessState.Success() {
+			err = nil
+		} else {
+			exitCode, err = cmd.ProcessState.ExitCode(), nil
+		}
+	}
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return &RunResult{

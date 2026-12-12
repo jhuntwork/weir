@@ -6,6 +6,11 @@ type Parsed struct {
 	Command string
 	Args    []string
 	Filters []Filter
+	// MergeStderr sends stderr down the same pipe as stdout, as `2>&1` does, so
+	// filters see one stream in the order the command wrote it.
+	MergeStderr bool
+	// Stdin is the text the command reads on standard input. Empty means none.
+	Stdin string
 }
 
 // FilterType identifies which filter to apply.

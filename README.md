@@ -216,6 +216,16 @@ Filters are checked before the command starts. A regular expression that does
 not compile, a count that is not a number, an unknown option, or a `jq`
 expression that does not compile is refused, and nothing runs.
 
+Two options stand in for shell syntax. `merge_stderr: true` is `2>&1`: stdout and
+stderr share one pipe, so the filters see both in the order the command wrote
+them, and nothing is shown separately as stderr. `stdin` is a here-document: the
+text the command reads on standard input, for example the script for
+`python3 -`. A command given no `stdin` sees end of input at once.
+
+If a command starts a background process that keeps the output pipe open, `run`
+answers when the command exits (after a short grace) and says that output the
+background process prints later is not captured.
+
 ### Stored output
 
 With a log store on (the default), every `run` keeps its complete stdout and
