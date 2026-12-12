@@ -413,6 +413,11 @@ func (m *JobManager) finishLocked(r *jobRuntime, state JobState, exit *int, mess
 	}
 	r.job.Stdout, r.job.StdoutCut = r.stdout.snapshot()
 	r.job.Stderr, r.job.StderrCut = r.stderr.snapshot()
+	if r.job.LogID != "" {
+		// The log store holds the output. A second copy in the record would only
+		// sit in memory until the process exits.
+		r.job.Stdout, r.job.Stderr = "", ""
+	}
 	// The output now lives in the job record and the log store. Let go of the
 	// capture buffers and the recorder, which would otherwise be kept for the
 	// life of the process.
@@ -546,23 +551,37 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 	return m.Get(id)
 }
 
-func (m *JobManager) Cleanup() (int, error) {
+// Cleanup expires finished jobs that are past retention, and removes jobs that
+// have been expired for another retention period. The summary of an expired job
+// stays for that long, so a caller can tell "expired" from "unknown id".
+func (m *JobManager) Cleanup() (expired, removed int, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cutoff := time.Now().Add(-m.cfg.Jobs.Retention)
-	n := 0
-	for _, r := range m.jobs {
-		if r.job.FinishedAt != nil && r.job.FinishedAt.Before(cutoff) && r.job.State != JobExpired {
+	now := time.Now()
+	cutoff := now.Add(-m.cfg.Jobs.Retention)
+	removeBefore := now.Add(-2 * m.cfg.Jobs.Retention)
+	for id, r := range m.jobs {
+		if r.job.FinishedAt == nil {
+			continue
+		}
+		switch {
+		case r.job.State == JobExpired && r.job.FinishedAt.Before(removeBefore):
+			if m.root != "" {
+				_ = os.Remove(filepath.Join(m.root, id+".json"))
+			}
+			delete(m.jobs, id)
+			removed++
+		case r.job.State != JobExpired && r.job.FinishedAt.Before(cutoff):
 			r.job.State = JobExpired
 			r.job.Stdout, r.job.Stderr = "", ""
 			r.job.StdoutCut, r.job.StderrCut = false, false
 			if err := m.persistLocked(r.job); err != nil {
-				return n, err
+				return expired, removed, err
 			}
-			n++
+			expired++
 		}
 	}
-	return n, nil
+	return expired, removed, nil
 }
 func (m *JobManager) Shutdown() {
 	m.mu.Lock()
@@ -616,7 +635,12 @@ func (m *JobManager) persistLocked(job *Job) error {
 	if m.root == "" {
 		return nil
 	}
-	data, err := json.MarshalIndent(job, "", "  ")
+	// A job file records what happened, never what was printed. Output belongs to
+	// the log store, or, with stored output off, to memory alone, so that turning
+	// storage off keeps output off the disk.
+	disk := *job
+	disk.Stdout, disk.Stderr = "", ""
+	data, err := json.MarshalIndent(&disk, "", "  ")
 	if err != nil {
 		return err
 	}

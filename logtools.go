@@ -147,8 +147,16 @@ func shortAge(d time.Duration) string {
 	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
-func (s *Server) sweepLogsPeriodically(ctx context.Context) {
-	_, _ = s.logs.Sweep()
+// housekeeping tidies what weir keeps: expired job summaries, and stored logs
+// over budget. It runs when the server starts and then every few minutes.
+func (s *Server) housekeeping(ctx context.Context) {
+	tidy := func() {
+		_, _, _ = s.jobs.Cleanup()
+		if s.logs != nil {
+			_, _ = s.logs.Sweep()
+		}
+	}
+	tidy()
 	t := time.NewTicker(logSweepInterval)
 	defer t.Stop()
 	for {
@@ -156,9 +164,32 @@ func (s *Server) sweepLogsPeriodically(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			_, _ = s.logs.Sweep()
+			tidy()
 		}
 	}
+}
+
+// storedJobOutput splits a stored log back into the stdout and stderr of the job
+// that wrote it. It returns nothing if the log is gone.
+func (s *Server) storedJobOutput(logID string) (stdout, stderr string) {
+	rc, _, err := s.logs.OpenQuiet(logID)
+	if err != nil {
+		return "", ""
+	}
+	defer rc.Close()
+	data, err := readAllBounded(rc, s.logs.MaxReadBytes())
+	if err != nil {
+		return "", ""
+	}
+	var out, errOut strings.Builder
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		if strings.HasPrefix(line, stderrPrefix) {
+			errOut.WriteString(strings.TrimPrefix(line, stderrPrefix))
+		} else {
+			out.WriteString(line)
+		}
+	}
+	return out.String(), errOut.String()
 }
 
 func (s *Server) registerLogTools() {

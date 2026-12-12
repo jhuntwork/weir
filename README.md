@@ -315,6 +315,13 @@ and 1000 lines by default, up to 64 KiB and 5000 lines. While a job runs this is
 its live tail. When a job ends, its complete output is stored and the job
 carries a `log_id`; use `log_query` to search it or read any range.
 
+A job's file on disk records what happened, never what was printed: output lives
+in the log store, or, with stored output off, in memory for the life of the weir
+process and nowhere on disk. After a restart, `job_logs` reads a finished job's
+output from its stored log. `job_cleanup` (which also runs when weir starts and
+every five minutes) expires finished jobs past the retention period, and removes
+a job's summary once it has been expired for another retention period.
+
 `job_wait` accepts an opaque job ID and a required timeout from 1 to 300
 seconds. It returns immediately for terminal jobs, otherwise waits until the
 job becomes terminal or the wait deadline elapses. A queued, running, or

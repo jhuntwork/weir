@@ -161,9 +161,7 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if s.logs != nil {
-		go s.sweepLogsPeriodically(reqCtx)
-	}
+	go s.housekeeping(reqCtx)
 	var inFlight sync.WaitGroup
 	slots := make(chan struct{}, maxInFlight)
 	cancelSlots := make(chan struct{}, maxCancelsInFlight)

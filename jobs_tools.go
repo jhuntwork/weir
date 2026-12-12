@@ -256,6 +256,10 @@ func (s *Server) handleJobLogs(_ context.Context, params json.RawMessage) *ToolR
 	if err != nil {
 		return errorResult("job not found")
 	}
+	if j.LogID != "" && j.Stdout == "" && j.Stderr == "" && s.logs != nil {
+		// A finished job keeps its output in the log store, not in its record.
+		j.Stdout, j.Stderr = s.storedJobOutput(j.LogID)
+	}
 	stdout, stdoutResponseCut := boundJobLog(j.Stdout, maxBytes, maxLines)
 	stderr, stderrResponseCut := boundJobLog(j.Stderr, maxBytes, maxLines)
 	response := map[string]any{
@@ -289,9 +293,9 @@ func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *Too
 	return metadataText(j)
 }
 func (s *Server) handleJobCleanup(_ context.Context, _ json.RawMessage) *ToolResult {
-	n, err := s.jobs.Cleanup()
+	expired, removed, err := s.jobs.Cleanup()
 	if err != nil {
 		return errorResult(err.Error())
 	}
-	return jobText(map[string]any{"expired": n})
+	return jobText(map[string]any{"expired": expired, "removed": removed})
 }

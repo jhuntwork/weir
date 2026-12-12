@@ -39,11 +39,15 @@ type testRPC struct {
 
 func startTestServer(t *testing.T) *testRPC {
 	t.Helper()
-	cfg := &Config{
+	return startTestServerWith(t, &Config{
 		Commands: map[string]CommandConfig{"sh": {}},
 		Defaults: DefaultConfig{Timeout: 10, MaxOutputBytes: 1024, MaxStreamBytes: 1 << 20},
 		Jobs:     JobConfig{Dir: t.TempDir(), MaxConcurrent: 2, LogBytes: 1024, Retention: time.Hour},
-	}
+	})
+}
+
+func startTestServerWith(t *testing.T, cfg *Config) *testRPC {
+	t.Helper()
 	s := NewServer(cfg, "test", nil)
 	pr, pw, err := os.Pipe()
 	if err != nil {

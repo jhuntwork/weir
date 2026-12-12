@@ -156,7 +156,9 @@ func TestJobWaitReturnsRestartLoadedTerminalJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != JobSucceeded || got.Stdout != "persisted" {
+	if got.State != JobSucceeded || got.Stdout != "" {
+		// The output is not in the job file: with stored output off it lives only in
+		// the memory of the process that ran the job.
 		t.Fatalf("unexpected reloaded job: %+v", got)
 	}
 }
