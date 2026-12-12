@@ -82,7 +82,9 @@ weir [--run-allow cmd1,cmd2,...] [--run-deny cmd1,...] [--find-deny /path1,/path
 
 With no flags, any command runs except `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`,
 `mksh`, `csh`, `tcsh` and `fish`. A shell is refused with what each shell habit
-becomes (cwd, env, filters, merge_stderr, stdin).
+becomes (cwd, env, filters, merge_stderr, stdin). A multi-call binary is judged
+as the program it is asked to run, so `busybox sh` and `toybox sh` are refused
+too, and `busybox rm` is refused when `rm` is in `--run-deny`.
 
 **--run-deny**: comma-separated command basenames that never run, added to the
 shells. A denied name stays denied even if it is also in `--run-allow`.
@@ -506,5 +508,7 @@ allowlist is a sign the architecture is missing that layer.
 ## Protocol
 
 JSON-RPC 2.0 over stdin/stdout, per the [MCP spec](https://modelcontextprotocol.io).
+Weir speaks MCP revisions 2024-11-05, 2025-03-26 and 2025-06-18, and answers
+`initialize` with the one the client asks for, or the newest of these.
 A request is one line of at most 16 MiB. A longer one is dropped and answered
 with an error, and the session goes on.

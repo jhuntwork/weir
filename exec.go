@@ -82,6 +82,9 @@ type execSinks struct {
 
 func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, maxLines, maxBytes, maxStreamBytes int, cwd string, sinks execSinks) (*RunResult, error) {
 	basename := filepath.Base(p.Command)
+	if applet, _, denied := cfg.deniedApplet(basename, p.Args); denied {
+		return nil, fmt.Errorf("command %q is denied", applet)
+	}
 	if !cfg.IsAllowed(basename) {
 		return nil, fmt.Errorf("command %q is not in the whitelist", basename)
 	}
