@@ -48,7 +48,7 @@ func TestAndChainRunsEachStepAndShowsTheLast(t *testing.T) {
 	}
 	for _, want := range []string{
 		"All 2 steps succeeded.",
-		"  1. `echo first`: exit 0, 1 line, log_query",
+		"  1. `echo first`: exit 0\n     first\n",
 		"Step 2, `echo second`:\nsecond\n",
 		`translated: ran as run {"steps":[{"command":"echo first"},{"command":"echo second"}]}`,
 	} {
@@ -252,5 +252,46 @@ func TestCdThenOneCommandIsStillASingleRun(t *testing.T) {
 	text, _ := call(t, s, "run", map[string]any{"command": "cd sub && echo hi", "cwd": dir})
 	if strings.Contains(text, "steps") || !strings.HasPrefix(text, "hi\n") {
 		t.Fatalf("got %s", text)
+	}
+}
+
+// Output shorter than a pointer to its log is shown in place of the pointer.
+func TestShortStepOutputIsShownInline(t *testing.T) {
+	s, _ := sequenceServer(t, nil)
+	dir := t.TempDir()
+	text, isErr := call(t, s, "run", map[string]any{"cwd": dir, "steps": []map[string]any{
+		{"command": "printf 'a\\033[31mred\\033[0m\\nb\\n'"},
+		{"command": "sh -c 'echo warn >&2'"},
+		{"command": "seq 1 4"},
+		{"command": "echo last"},
+	}})
+	if isErr {
+		t.Fatal(text)
+	}
+	for _, want := range []string{
+		"  1. `printf 'a\\033[31mred\\033[0m\\nb\\n'`: exit 0\n     ared\n     b\n",
+		"  2. `sh -c 'echo warn >&2'`: exit 0\n     [stderr] warn\n",
+		"  3. `seq 1 4`: exit 0, 4 lines, log_query", // over the line limit: the pointer
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
+// Many short steps still cannot add up to a large response.
+func TestInlineStepOutputHasATotalLimit(t *testing.T) {
+	s, _ := sequenceServer(t, nil)
+	var steps []map[string]any
+	line := strings.Repeat("x", 250)
+	for i := 0; i < 20; i++ {
+		steps = append(steps, map[string]any{"command": "echo " + line})
+	}
+	text, _ := call(t, s, "run", map[string]any{"cwd": t.TempDir(), "steps": steps})
+	if n := strings.Count(text, "     "+line); n == 0 || n > maxInlineTotal/len(line) {
+		t.Fatalf("%d steps were shown inline", n)
+	}
+	if !strings.Contains(text, "exit 0, 1 line, log_query") {
+		t.Fatalf("steps past the total limit should get the pointer: %s", text)
 	}
 }

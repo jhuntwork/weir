@@ -247,8 +247,19 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 		}
 		fmt.Fprintf(&b, "Step %d of %d %s: `%s`. The steps after it did not run.\n", len(outs), n, how, o.p.args.Command)
 	}
+	inlineLeft := maxInlineTotal
 	for i, o := range outs {
 		if i == shownIdx {
+			continue
+		}
+		// A step run for its answer (git rev-parse, rg -c) prints less than the
+		// pointer to its log would take, so show it instead.
+		if lines, ok := inlineOutput(o); ok && len(strings.Join(lines, "\n")) <= inlineLeft {
+			inlineLeft -= len(strings.Join(lines, "\n"))
+			fmt.Fprintf(&b, "  %d. `%s`: %s\n", i+1, o.p.args.Command, stepStatus(o))
+			for _, line := range lines {
+				b.WriteString("     " + line + "\n")
+			}
 			continue
 		}
 		fmt.Fprintf(&b, "  %d. `%s`: %s\n", i+1, o.p.args.Command, stepSummary(o))
@@ -276,17 +287,60 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 	return textResult(text)
 }
 
-// stepSummary is one line about a step that is not shown in full.
-func stepSummary(o runOutcome) string {
-	status := "failed"
+// Short output of an earlier step is shown inline: at most maxInlineLines lines
+// and maxInlineBytes bytes for one step, and maxInlineTotal for all of them, so
+// many short steps cannot add up to a large response.
+const (
+	maxInlineLines = 3
+	maxInlineBytes = 300
+	maxInlineTotal = 2048
+)
+
+// inlineOutput is a step's output, cleaned of terminal control codes the way
+// the bounded view cleans it, when it is short enough to show in place of the
+// pointer to its log. Stderr lines keep their prefix.
+func inlineOutput(o runOutcome) ([]string, bool) {
+	r := o.result
+	if o.err != nil || r == nil || r.Truncated || r.Shaped || r.StderrTruncated {
+		return nil, false
+	}
+	var lines []string
+	for _, l := range splitOutputLines(r.Stdout) {
+		lines = append(lines, cleanLine(l))
+	}
+	for _, l := range splitOutputLines(r.Stderr) {
+		lines = append(lines, stderrPrefix+cleanLine(l))
+	}
+	if len(lines) == 0 || len(lines) > maxInlineLines || len(strings.Join(lines, "\n")) > maxInlineBytes {
+		return nil, false
+	}
+	return lines, true
+}
+
+func splitOutputLines(s string) []string {
+	s = strings.TrimRight(s, "\n")
+	if s == "" {
+		return nil
+	}
+	return strings.Split(s, "\n")
+}
+
+// stepStatus is how a step ended, in a few words.
+func stepStatus(o runOutcome) string {
 	switch {
 	case o.err != nil:
-		status = "failed: " + strings.SplitN(o.err.Error(), "\n", 2)[0]
+		return "failed: " + strings.SplitN(o.err.Error(), "\n", 2)[0]
 	case o.result != nil && o.result.TimedOut:
-		status = "timed out"
+		return "timed out"
 	case o.result != nil:
-		status = fmt.Sprintf("exit %d", o.result.ExitCode)
+		return fmt.Sprintf("exit %d", o.result.ExitCode)
 	}
+	return "failed"
+}
+
+// stepSummary is one line about a step that is not shown in full.
+func stepSummary(o runOutcome) string {
+	status := stepStatus(o)
 	if o.logInfo != nil {
 		return fmt.Sprintf("%s, %d %s, log_query {\"id\":%q}", status, o.logInfo.Lines, plural(int(o.logInfo.Lines), "line", "lines"), o.logInfo.ID)
 	}

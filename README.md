@@ -239,7 +239,9 @@ a `cd DIR` in the chain becomes the `cwd` of the commands after it, and a pipe,
 `NAME=value` or here-document belongs to the command it is written on. The whole
 chain is checked before anything runs, so if any part of it would be refused on
 its own, none of it runs. The response gives one line for each step that passed,
-then the step that failed, or the last step, in full. It is reported as the
+then the step that failed, or the last step, in full. A step that passed and
+printed at most 3 lines and 300 bytes is shown with its output instead of a
+pointer to its log, up to 2 KiB for all such steps. It is reported as the
 equivalent `steps` call (see [run](#run)).
 
 Everything else that needs a shell (`;`, `||`, redirects to files, `$(...)`,
