@@ -231,8 +231,19 @@ Output that fits comes back whole. Output that does not fit comes back as:
 Terminal control codes and carriage-return progress are removed from this view,
 runs of three or more identical lines are folded into one line with a count, and
 very long lines are clipped with the size of the cut stated. The stored log
-keeps the raw bytes. Responses to calls that pass `filters` are not reshaped:
-they return the filtered output from the start, and point at the full output.
+keeps the raw bytes. Stderr counts toward the budget: a compiler that writes only
+to stderr is shown the same way, instead of being pasted whole. Stderr lines that
+fall in the omitted part are listed separately when there is stdout around them.
+
+A call that passes `filters` gets the same treatment on the filtered output: its
+start and its end, with a marker that says how many filtered lines were left out
+(`tail 50` of 200 lines shows the newest lines, not the first ones). The stored
+log holds the raw output, so the response also points at it. With stored output
+off, filtered output is cut after the first lines, and stderr keeps its newest
+lines with a note.
+
+No response is larger than the 256 KiB message limit, whatever `max_lines` and
+`max_bytes` ask for: a larger one keeps its start and end and the log reference.
 
 **The command is not stopped for the response.** Output that passes
 `--max-stream-bytes` does not kill a command whose output is stored. If a
@@ -253,9 +264,10 @@ matching lines print as `N:text` and context lines as `N-text`, so the numbers
 can be used with `lines`. `stream` is `stdout` or `stderr` (default both): it
 lets a `jq` or `grep` filter see one stream, and line numbers stay those of the
 whole log. A stdout line that itself begins with `[stderr] ` is indistinguishable
-from a stderr line. When a response stops at a limit it gives the call for the
-next page. If an id is gone, the error says to check what state the command left
-before running it again, not to rerun it.
+from a stderr line. A read is a page: unless `max_lines` or `max_bytes` say
+otherwise it returns up to 200 lines or 32 KiB. When a response stops at a limit
+it gives the call for the next page. If an id is gone, the error says to check what
+state the command left before running it again, not to rerun it.
 
 ### log_list
 

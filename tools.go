@@ -321,7 +321,8 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	start := time.Now()
 	result, err := executeWithSinks(ctx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
 	durationMs := time.Since(start).Milliseconds()
-	logInfo := finishRunLog(rl, result, err)
+	stderrOver := result != nil && !stderrFits(result.Stderr, maxLines, maxBytes)
+	logInfo := finishRunLog(rl, result, err, stderrOver)
 
 	if err != nil {
 		event := runMetricsEvent(args, basename, parts)
@@ -332,8 +333,15 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		return errorResult(err.Error() + logInfo.errorSuffix())
 	}
 	result.Log = logInfo
-	if logInfo != nil && result.Truncated && len(filters) == 0 {
+	// Output over budget is read from the stored log, so stdout and stderr share
+	// one bounded view in the order they were written. Large stderr alone counts.
+	if logInfo != nil && len(filters) == 0 && (result.Truncated || stderrOver) {
 		s.shapeFromLog(result, logInfo, maxLines, maxBytes)
+	}
+	// Whatever was not reshaped from the log (filtered output, or no log) still
+	// keeps stderr inside the budget, newest lines first to go last.
+	if !stderrFits(result.Stderr, maxLines, maxBytes) {
+		result.Stderr = boundStderr(result.Stderr, maxLines, maxBytes)
 	}
 	if result.TimedOut {
 		zero := 0
@@ -355,7 +363,11 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	event.StderrTruncated = result.StderrTruncated
 	s.metrics.Record(event)
 
-	return textResult(formatResult(result))
+	reference := "run a narrower command, or lower max_lines and max_bytes"
+	if logInfo != nil {
+		reference = logInfo.reference()
+	}
+	return textResult(fitWire(formatResult(result), reference))
 }
 
 type findArgs struct {

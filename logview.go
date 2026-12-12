@@ -102,6 +102,16 @@ func (e viewEntry) render(clipAt int) (string, bool) {
 // rest), because failures usually sit at the end, and says exactly how to read
 // the omitted lines.
 func buildView(logText string, maxLines, maxBytes int, id string) view {
+	return buildViewMarked(logText, maxLines, maxBytes, func(first, last, omitted int) string {
+		return fmt.Sprintf("[... %d lines omitted: log_query {\"id\":%q,\"lines\":\"%d-%d\"}]\n", omitted, id, first, last)
+	})
+}
+
+// buildViewMarked is buildView with the omission marker supplied by the caller,
+// which receives the first and last omitted line numbers and how many lines were
+// omitted. A view of filtered output cannot point at line numbers of the raw
+// log, so it says something else.
+func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, last, omitted int) string) view {
 	var v view
 	logText = strings.TrimSuffix(logText, "\n")
 	if logText == "" {
@@ -179,9 +189,11 @@ func buildView(logText string, maxLines, maxBytes int, id string) view {
 	}
 	if tailStart > headEnd {
 		first, last := entries[headEnd].first, entries[tailStart-1].last
-		fmt.Fprintf(&b, "[... %d lines omitted: log_query {\"id\":%q,\"lines\":\"%d-%d\"}]\n", last-first+1, id, first, last)
+		b.WriteString(marker(first, last, last-first+1))
 		v.Omitted = true
-		v.Notes = omittedStderr(entries[headEnd:tailStart])
+		if hasStdoutEntry(entries) {
+			v.Notes = omittedStderr(entries[headEnd:tailStart])
+		}
 	}
 	for i := tailStart; i < len(entries); i++ {
 		b.WriteString(rendered[i])
@@ -200,6 +212,18 @@ func clippedNote(notes []string, clipped int) []string {
 		return notes
 	}
 	return append(notes, fmt.Sprintf("%d long lines were clipped; read them whole with log_query and a lines range", clipped))
+}
+
+// hasStdoutEntry reports whether the log holds any stdout. Omitted stderr is
+// worth listing when it is hidden among stdout. When the whole log is stderr,
+// the view already is the stderr.
+func hasStdoutEntry(entries []viewEntry) bool {
+	for _, e := range entries {
+		if !strings.HasPrefix(e.text, stderrPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // omittedStderr lists stderr lines that fall inside the omitted region, so an

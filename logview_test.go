@@ -125,6 +125,7 @@ func TestBuildViewDoesNotRepeatStderrAlreadyShown(t *testing.T) {
 
 func TestBuildViewBoundsOmittedStderrNotes(t *testing.T) {
 	var b strings.Builder
+	b.WriteString("start\n") // stderr is listed when it is hidden among stdout
 	for i := 1; i <= 200; i++ {
 		fmt.Fprintf(&b, "[stderr] warning %d\n", i)
 	}
@@ -144,5 +145,21 @@ func TestBuildViewSingleLineBudget(t *testing.T) {
 	v := buildView(numbered(10), 1, 0, "deadbeef")
 	if !strings.HasPrefix(v.Body, "1\n") || !v.Omitted {
 		t.Fatalf("body = %q", v.Body)
+	}
+}
+
+// When the whole log is stderr, the view already is the stderr. Listing the
+// omitted lines again as "stderr inside the omitted lines" is noise.
+func TestBuildViewDoesNotListStderrWhenEverythingIsStderr(t *testing.T) {
+	var b strings.Builder
+	for i := 1; i <= 100; i++ {
+		fmt.Fprintf(&b, "[stderr] %d\n", i)
+	}
+	v := buildView(b.String(), 9, 0, "deadbeef")
+	if !v.Omitted {
+		t.Fatal("expected omission")
+	}
+	if len(v.Notes) != 0 {
+		t.Fatalf("an all-stderr log needs no note about omitted stderr: %v", v.Notes)
 	}
 }

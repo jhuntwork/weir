@@ -131,7 +131,20 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 
 	var output string
 	var truncated bool
-	if len(p.Filters) > 0 {
+	var viewNotes []string
+	shaped := false
+	if len(p.Filters) > 0 && sinks.Stdout != nil {
+		// The full output is stored, so the response is a view of the filtered
+		// text: its start and its end, where the newest lines and failures are.
+		// Keeping only the first lines would cut `tail 50` down to lines the
+		// caller did not ask for.
+		var full string
+		full, _, err = ApplyFilterStreamWithLimits(stdout, p.Filters, 0, 0, maxStreamBytes)
+		if err == nil {
+			v := buildViewMarked(full, maxLines, maxBytes, filteredMarker)
+			output, truncated, viewNotes, shaped = v.Body, v.Omitted || v.Clipped > 0, v.Notes, true
+		}
+	} else if len(p.Filters) > 0 {
 		output, truncated, err = ApplyFilterStreamWithLimits(stdout, p.Filters, maxLines, maxBytes, maxStreamBytes)
 	} else {
 		// The stream budget protects memory. An unfiltered collector only keeps
@@ -184,6 +197,8 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 				Filtered:        len(p.Filters) > 0,
 				Truncated:       truncated,
 				StderrTruncated: stderr.truncated,
+				Shaped:          shaped,
+				ViewNotes:       viewNotes,
 			}, nil
 		}
 		if exitErr, ok := err.(*exec.ExitError); ok {
@@ -200,6 +215,8 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		Filtered:        len(p.Filters) > 0,
 		Truncated:       truncated,
 		StderrTruncated: stderr.truncated,
+		Shaped:          shaped,
+		ViewNotes:       viewNotes,
 	}, nil
 }
 

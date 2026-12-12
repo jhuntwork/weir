@@ -230,13 +230,21 @@ telemetry with `env` values redacted. Libraries: `mvdan.cc/sh/v3` for parsing
 6. MCP `instructions` on `initialize`. Denials mention Swamp only when it can be
    used, list what is allowed, and suggest substitutes that exist here.
 
-**Phase 0b (next).** Stderr inside the response budget and counted in `Fit`; the
-size guard keeps the log id; filtered responses show the newest lines. Never
-block the reader; reserved slot for `job_cancel`; handle
-`notifications/cancelled`. Job manager: tolerate corrupt files, roll back a
-failed `Start`, shutdown does not start queued jobs, per-process ownership. Log
-store: lazy buffers, lock on live writers, retention from commit, globally unique
-ids, `stream` option on `log_query`.
+**Phase 0b (done).**
+1. Job manager fails open: a corrupt job file is set aside, an unusable jobs
+   directory means jobs run unrecorded, a job that cannot be recorded still runs
+   and the caller is told it started, nothing starts once shutdown begins, a
+   finished job drops its buffers, and several weirs sharing a jobs directory
+   leave each other's live jobs alone (an `flock` per process).
+2. The reader never blocks: a request beyond 16 in flight gets an immediate busy
+   answer, `job_cancel` has reserved capacity, and `notifications/cancelled` stops
+   the request's work and sends no response.
+3. Log store: the tail buffer grows with the data, a live writer holds a lock the
+   sweep respects, retention counts from commit, ids are unique across projects,
+   `log_query` has `stream`, and a missing id no longer advises a rerun.
+4. Responses: stderr counts toward the budget, filtered output shows its start and
+   end, no response exceeds the wire limit and none loses its log reference, and
+   `log_query` returns a page (200 lines or 32 KiB) by default.
 
 **Phase 1.** Job records stop embedding output; execution core; soft wait with
 adoption, and `run`'s default kill dropped in the same commit.

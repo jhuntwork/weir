@@ -22,6 +22,11 @@ const (
 	defaultListLimit = 50
 	maxListLimit     = 200
 	defaultStreamCap = 32 << 20
+
+	// A follow-up read is a page, not the whole log. The response says how to
+	// fetch the next one.
+	defaultQueryLines = 200
+	defaultQueryBytes = 32 << 10
 )
 
 // RunLogInfo describes the stored log of one run.
@@ -52,7 +57,7 @@ func (i *RunLogInfo) errorSuffix() string {
 
 // finishRunLog stores the log and describes it. It returns nil when there is
 // no log, either because logging is off or the command printed nothing.
-func finishRunLog(rl *runLog, result *RunResult, execErr error) *RunLogInfo {
+func finishRunLog(rl *runLog, result *RunResult, execErr error, stderrOverBudget bool) *RunLogInfo {
 	if rl == nil {
 		return nil
 	}
@@ -61,7 +66,7 @@ func finishRunLog(rl *runLog, result *RunResult, execErr error) *RunLogInfo {
 	if result != nil {
 		exit = result.ExitCode
 		failed = failed || exit != 0
-		fit = execErr == nil && !result.Truncated && !result.Filtered && !result.StderrTruncated
+		fit = execErr == nil && !result.Truncated && !result.Filtered && !result.StderrTruncated && !stderrOverBudget
 	}
 	var oe outcomeError
 	if errors.As(execErr, &oe) {
@@ -422,11 +427,16 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		return errorResult(err.Error())
 	}
 
-	maxLines := s.config.Defaults.MaxOutputLines
+	maxLines, maxBytes := defaultQueryLines, defaultQueryBytes
+	if n := s.config.Defaults.MaxOutputLines; n > 0 && n < maxLines {
+		maxLines = n
+	}
+	if n := s.config.Defaults.MaxOutputBytes; n > 0 && n < maxBytes {
+		maxBytes = n
+	}
 	if args.MaxLines != nil {
 		maxLines = *args.MaxLines
 	}
-	maxBytes := s.config.Defaults.MaxOutputBytes
 	if args.MaxBytes != nil {
 		maxBytes = *args.MaxBytes
 	}
@@ -440,7 +450,8 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 	if err != nil {
 		return errorResult(err.Error())
 	}
-	return textResult(formatLogQuery(meta, args, sel, output, truncated, start, end, maxLines, re != nil, len(filters) > 0))
+	return textResult(fitWire(formatLogQuery(meta, args, sel, output, truncated, start, end, maxLines, re != nil, len(filters) > 0),
+		"ask for a smaller range with lines, or lower max_lines"))
 }
 
 func (s *Server) streamCap() int {

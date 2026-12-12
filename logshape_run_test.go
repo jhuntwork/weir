@@ -81,11 +81,11 @@ func TestRunExplicitMaxLinesChoosesTheBudget(t *testing.T) {
 	}
 }
 
-func TestRunFilteredOutputStaysHeadOnly(t *testing.T) {
+func TestRunFilteredOutputIsStillShapedAndPointsAtTheFullOutput(t *testing.T) {
 	s := newShapedServer(t)
 	text, _ := runSh(t, s, "seq 1 3000", map[string]any{"filters": []map[string]string{{"type": "grep", "expr": "^1"}}})
-	if strings.Contains(text, "[... ") {
-		t.Fatalf("the caller chose filters, so the filtered output is returned as before: %.200q", text)
+	if !strings.Contains(text, "omitted from the filtered output") {
+		t.Fatalf("the filtered output is over budget, so the omission should be stated: %.300q", text)
 	}
 	if !strings.Contains(text, "full_output=log_query") {
 		t.Fatalf("a filtered response should still point at the full output: %q", text)
