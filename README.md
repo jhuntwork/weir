@@ -36,6 +36,23 @@ habit:
 When a call still goes off the road, the response says what happened and what to
 call instead. A denial is a redirect, not a wall.
 
+### Why shells are denied
+
+A shell call hides the command from weir. In `bash -c "make test | tail -50"` weir
+sees one opaque string, so it cannot store the output, bound it, or hand the
+command over as a job when it runs long. Every benefit above is lost for that
+call. The pipe also makes the agent guess how much output it needs, and a wrong
+guess means running the command again.
+
+So weir refuses the shell binaries and offers what each shell habit was for as
+options of the call: `cd` is `cwd`, `NAME=value` is `env`, pipes are `filters`,
+`2>&1` is `merge_stderr`, and a here-document is `stdin`. The common forms are
+translated for you. For a loop, a condition or parsing, write a script and pass it
+to an interpreter such as `python3 -` on `stdin`. That keeps the logic and still
+lets weir see, store and bound the command.
+
+The denial shapes habits. It is not a security boundary (see below).
+
 ### What weir is not
 
 Weir is not a sandbox or a security boundary, and it does not try to be. It
