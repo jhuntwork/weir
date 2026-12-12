@@ -25,70 +25,68 @@ func (r *Refusal) Error() string { return r.Message }
 // jobs, expansions, assignments and compound commands need a shell. They are
 // refused, because passing them to the program as literal arguments does real
 // damage (`mkdir -p out && cd out` creates directories named "&&" and "cd").
+// Each refusal says what to call instead.
 //
 // Nothing is expanded. `~` and unquoted globs are passed through as written.
 func splitCommand(input string) ([]string, *Refusal) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(input), "")
 	if err != nil {
 		return nil, &Refusal{ID: "shell.parse", Message: fmt.Sprintf(
-			"Not run: the command could not be parsed: %v\nWeir has no shell. Quote arguments with single quotes, and send one plain command per call.\ncommand: %s", err, input)}
+			"Not run: the command could not be parsed: %v\nWeir has no shell. Quote arguments with single quotes, and send one plain command per call.", err)}
 	}
+	r := refuser{input: input}
 	switch len(file.Stmts) {
 	case 0:
 		return nil, nil
 	case 1:
 	default:
-		return nil, refusal("shell.sequence", input, "several commands in one call")
+		return nil, r.sequence(file.Stmts)
 	}
 	stmt := file.Stmts[0]
 	switch {
 	case stmt.Background:
-		return nil, refusal("shell.background", input, "`&` runs a command in the background")
+		return nil, r.background(stmt)
 	case len(stmt.Redirs) > 0:
-		return nil, refusal("shell.redirect", input, "a redirect (`>`, `<`, `2>&1`)")
+		return nil, r.redirect(stmt)
 	case stmt.Negated:
-		return nil, refusal("shell.compound", input, "`!` negates an exit status")
+		return nil, r.compound("`!` (negating an exit status)")
 	}
 
 	switch cmd := stmt.Cmd.(type) {
 	case *syntax.CallExpr:
-		return splitCall(input, cmd)
+		return splitCall(r, cmd)
 	case *syntax.BinaryCmd:
 		switch cmd.Op {
 		case syntax.Pipe, syntax.PipeAll:
-			return nil, refusal("shell.pipe", input, "a pipe (`|`)")
+			return nil, r.pipe(cmd)
 		case syntax.AndStmt:
-			return nil, refusal("shell.and", input, "`&&` joins two commands")
+			return nil, r.and(cmd)
 		case syntax.OrStmt:
-			return nil, refusal("shell.or", input, "`||` runs a fallback command")
+			return nil, r.or(cmd)
 		}
-		return nil, refusal("shell.compound", input, "a compound command")
+		return nil, r.compound("a compound command")
 	default:
-		return nil, refusal("shell.compound", input, "a compound command (a group, loop, condition or function)")
+		return nil, r.compound("a compound command (a group, loop, condition or function)")
 	}
 }
 
-func splitCall(input string, call *syntax.CallExpr) ([]string, *Refusal) {
+func splitCall(r refuser, call *syntax.CallExpr) ([]string, *Refusal) {
 	if len(call.Assigns) > 0 {
-		return nil, refusal("shell.assignment", input, "a `NAME=value` prefix sets an environment variable")
+		return nil, r.assignment(call)
 	}
 	argv := make([]string, 0, len(call.Args))
 	for _, word := range call.Args {
 		if id := dynamicKind(word); id != "" {
-			desc := "a variable or arithmetic expansion"
-			if id == "shell.substitution" {
-				desc = "a command substitution (`$(...)` or backticks)"
-			}
-			return nil, refusal(id, input, desc)
+			return nil, r.dynamic(id, call)
 		}
 		value, err := expand.Literal(&expand.Config{}, word)
 		if err != nil {
-			return nil, refusal("shell.parse", input, fmt.Sprintf("the command could not be read: %v", err))
+			return nil, &Refusal{ID: "shell.parse", Message: fmt.Sprintf("Not run: the command could not be read: %v", err)}
 		}
 		argv = append(argv, value)
 	}
 	if len(argv) > 0 && argv[0] == "cd" {
-		return nil, refusal("shell.cd", input, "`cd` changes the directory of a shell")
+		return nil, r.cd(argv)
 	}
 	return argv, nil
 }
@@ -108,11 +106,6 @@ func dynamicKind(word *syntax.Word) string {
 		return true
 	})
 	return kind
-}
-
-func refusal(id, input, what string) *Refusal {
-	return &Refusal{ID: id, Message: fmt.Sprintf(
-		"Not run: %s needs a shell, and weir has no shell. Send one plain command per call.\ncommand: %s", what, input)}
 }
 
 // refusedMetricsEvent records a command that was refused before it could run.

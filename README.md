@@ -81,9 +81,17 @@ against the list. Use the canonical form `command subcommand [args...]`; flags
 before the subcommand are unsupported. If it does not match, the request is
 denied with the allowed subcommands and a Swamp-first handoff.
 
-`run` and `job_start` do not use a shell. Pipes, redirects, `&&`, `;` and
-`$(...)` are passed to the command as plain arguments. Use `filters` for
-post-processing and `cwd` for the working directory.
+`run` and `job_start` do not use a shell. A command string is parsed the way
+`sh` reads it, so quotes and escapes mean what you expect (`"\d+"` keeps its
+backslash, `""` is an empty argument, `'a|b'` is one word), but only a single
+plain command is accepted. Pipes, `&&`, `||`, `;`, redirects, `&`, `$(...)`,
+`$VAR`, `NAME=value` prefixes, `cd` and compound commands are **refused before
+anything runs**, because passing them to the program as literal arguments does
+real damage (`mkdir -p out && cd out` would create directories named `&&` and
+`cd`). Each refusal names the construct and gives the call that works:
+`filters` for pipe stages, `cwd` for `cd`, `env` for assignments, `job_start`
+for `&`. Nothing is expanded: `~`, unquoted globs and `{a,b}` are passed as
+written.
 
 ### Denied-operation handoff
 
@@ -275,6 +283,9 @@ redact them. Use `--log-dir off` for an environment where that is a problem.
 ```
 go build -o weir .
 ```
+
+Weir has one dependency, [`mvdan.cc/sh/v3`](https://github.com/mvdan/sh) (BSD-3),
+used only to parse command strings. It is pinned in `go.sum`.
 
 ## Philosophy
 
