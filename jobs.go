@@ -288,7 +288,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 		return nil, &Refusal{ID: "shell.redirect", Message: "Not run: job_start cannot give a command input. Use run with stdin for that."}
 	}
 	parts := plan.Argv
-	cwd = joinDir(cwd, plan.Cwd)
+	cwd = resolveCwd(joinDir(cwd, plan.Cwd))
 	if ref := globRefusal(command, cwd); ref != nil {
 		return nil, ref
 	}
