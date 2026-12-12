@@ -144,19 +144,32 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		output, truncated, err = CollectOutput(newByteLimitReader(stdout, limit), maxLines, maxBytes)
 	}
 	if err != nil {
-		if errors.Is(err, ErrStreamLimit) && sinks.Stdout != nil {
-			// The output is being stored, so a response budget is no reason to
-			// kill the command. Let it finish and say so.
-			return nil, drainAfterBudget(ctx, cmd, stdout, maxStreamBytes, timeoutSec)
+		if sinks.Stdout != nil {
+			// The output is being stored, so neither a response budget nor a
+			// failing filter is a reason to kill the command. Let it finish and
+			// say so.
+			o := drainOutput(ctx, cmd, stdout, timeoutSec)
+			if errors.Is(err, ErrStreamLimit) {
+				return nil, &streamBudgetError{Budget: maxStreamBytes, Drained: true, drainOutcome: o}
+			}
+			return nil, &filterFailureError{Cause: err, drainOutcome: o}
 		}
-		// Without a log, stop the child rather than leaving a writer blocked on
-		// stdout while this request holds the server loop.
+		// Without a log nothing keeps the output, so stop the child rather than
+		// leaving a writer blocked on stdout while this request holds the loop.
 		_ = terminateProcessTree(cmd)
 		_ = cmd.Wait()
 		if errors.Is(err, ErrStreamLimit) {
 			return nil, &streamBudgetError{Budget: maxStreamBytes}
 		}
 		return nil, fmt.Errorf("process output: %w", err)
+	}
+	// The pipeline is done. A stage that stopped early (`tail 0`, a jq program
+	// that halts) can leave output unread, and a command blocked on a full pipe
+	// would hang until its timeout. Read what is left.
+	if _, copyErr := io.CopyN(io.Discard, stdout, drainCeiling); copyErr == nil {
+		_ = terminateProcessTree(cmd)
+		_ = cmd.Wait()
+		return nil, &streamBudgetError{Budget: maxStreamBytes, Drained: true, drainOutcome: drainOutcome{Killed: true, ExitCode: -1, TimeoutSec: timeoutSec}}
 	}
 
 	err = cmd.Wait()

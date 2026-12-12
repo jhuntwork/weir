@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const maxFilterLineBytes = 1 * 1024 * 1024
@@ -280,11 +282,17 @@ func newTailReader(input io.Reader, countStr string) (io.Reader, error) {
 		return nil, fmt.Errorf("invalid count: %w", err)
 	}
 	if n <= 0 {
+		// Keep reading: a stage that stops early would leave the command blocked
+		// writing to a pipe nobody empties.
+		if _, err := io.Copy(io.Discard, input); err != nil {
+			return nil, fmt.Errorf("reading input for tail: %w", err)
+		}
 		return strings.NewReader(""), nil
 	}
 
 	scanner := newLineScanner(input)
-	ring := make([]string, 0, n)
+	// Grow as lines arrive. The count comes from the caller and can be huge.
+	ring := make([]string, 0, min(n, 1024))
 	pos := 0
 	full := false
 	for scanner.Scan() {
@@ -486,4 +494,54 @@ func filterName(t FilterType) string {
 	default:
 		return "unknown"
 	}
+}
+
+// ValidateFilters checks every filter's arguments without running anything:
+// regular expressions compile, counts parse, options are known, and a jq
+// expression compiles. Call it before a command starts, so a filter that can
+// never work is refused instead of discovered after the command is running.
+//
+// It builds each stage over empty input, so the checks are the real ones and
+// cannot drift from the filters themselves.
+func ValidateFilters(filters []Filter) error {
+	for _, f := range filters {
+		if f.Type == FilterJQ {
+			if err := validateJQ(f.Arg); err != nil {
+				return fmt.Errorf("filter jq: %w", err)
+			}
+			continue
+		}
+		stage, err := buildStage(strings.NewReader(""), f)
+		if err != nil {
+			return fmt.Errorf("filter %s: %w", filterName(f.Type), err)
+		}
+		if _, err := io.Copy(io.Discard, stage); err != nil {
+			return fmt.Errorf("filter %s: %w", filterName(f.Type), err)
+		}
+	}
+	return nil
+}
+
+// validateJQ compiles an expression with `jq -n`. jq exits 3 for a compile
+// error and 5 for a runtime error, and only the first means the expression can
+// never work.
+func validateJQ(expr string) error {
+	jqPath, err := exec.LookPath("jq")
+	if err != nil {
+		return fmt.Errorf("jq not found in PATH: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, jqPath, "-n", expr)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	var exitErr *exec.ExitError
+	if err := cmd.Run(); errors.As(err, &exitErr) && exitErr.ExitCode() == 3 {
+		msg := strings.TrimSpace(stderr.String())
+		if i := strings.IndexByte(msg, '\n'); i >= 0 {
+			msg = msg[:i]
+		}
+		return fmt.Errorf("invalid expression: %s", msg)
+	}
+	return nil
 }

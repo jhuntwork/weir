@@ -184,6 +184,10 @@ are built in.
 - `uniq`: empty for plain dedup, `"count"` to prefix each line with its run count
 - `wc`: `"lines"` (default), `"words"`, or `"chars"`
 
+Filters are checked before the command starts. A regular expression that does
+not compile, a count that is not a number, an unknown option, or a `jq`
+expression that does not compile is refused, and nothing runs.
+
 ### Stored output
 
 With a log store on (the default), every `run` keeps its complete stdout and
@@ -210,9 +214,12 @@ they return the filtered output from the start, and point at the full output.
 **The command is not stopped for the response.** Output that passes
 `--max-stream-bytes` does not kill a command whose output is stored. If a
 buffered filter cannot hold the output, the call returns an error saying so,
-while the command runs to the end and its full output is stored. A command that
-writes more than 1 GiB, or runs past its timeout, is still stopped. With stored
-output off, a command that exceeds the stream budget is stopped.
+while the command runs to the end and its full output is stored. The same holds
+when a filter fails while the command is running (for example, a line longer
+than 1 MiB): the error names the filter and the exit code, and the output is
+stored. A command that writes more than 1 GiB, or runs past its timeout, is
+still stopped. With stored output off, a command whose filter fails or whose
+output exceeds the stream budget is stopped.
 
 ### log_query
 

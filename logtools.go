@@ -63,12 +63,14 @@ func finishRunLog(rl *runLog, result *RunResult, execErr error) *RunLogInfo {
 		failed = failed || exit != 0
 		fit = execErr == nil && !result.Truncated && !result.Filtered && !result.StderrTruncated
 	}
-	var budgetErr *streamBudgetError
-	if errors.As(execErr, &budgetErr) && budgetErr.Drained {
-		// The response failed, not the command. How long the log is kept
-		// should follow how the command itself ended.
-		exit = budgetErr.ExitCode
-		failed = exit != 0
+	var oe outcomeError
+	if errors.As(execErr, &oe) {
+		// The response failed, not necessarily the command. How long the log is
+		// kept should follow how the command itself ended.
+		if o, ok := oe.commandOutcome(); ok {
+			exit = o.ExitCode
+			failed = exit != 0 || o.TimedOut || o.Killed
+		}
 	}
 	meta, err := rl.finish(exit, failed, fit)
 	if err != nil {

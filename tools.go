@@ -290,6 +290,16 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		filters = append(filters, Filter{Type: ft, Arg: f.Expr})
 	}
 
+	// A filter that can never work is refused now, while nothing is running.
+	// Discovering it after the command has started would mean killing the command.
+	if err := ValidateFilters(filters); err != nil {
+		event := runMetricsEvent(args, basename, parts)
+		event.Allowed = true
+		event.RejectionReason = "invalid_filter"
+		s.metrics.Record(event)
+		return errorResult(err.Error() + "\nNothing was run.")
+	}
+
 	// Build Parsed struct for Execute.
 	parsed := &Parsed{
 		Env:     args.Env,
