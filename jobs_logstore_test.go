@@ -1,6 +1,7 @@
 package main
 
 import (
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -141,7 +142,10 @@ func TestJobOutputIsStoredAndQueryable(t *testing.T) {
 	if isErr {
 		t.Fatal(text)
 	}
-	if !strings.Contains(text, "1500:1500") || !strings.Contains(text, "[stderr] job-warning") {
+	// stdout and stderr come through separate pipes, so where the stderr line lands
+	// among the stdout lines depends on scheduling. Check the contents, not the
+	// line numbers.
+	if !regexp.MustCompile(`(?m)^\d+:1500$`).MatchString(text) || !strings.Contains(text, "[stderr] job-warning") {
 		t.Fatalf("the whole job output should be queryable: %q", text)
 	}
 }

@@ -138,11 +138,17 @@ func (r refuser) translateBody(st *syntax.Stmt) (*Plan, bool) {
 		if !plain {
 			return nil, false
 		}
-		f, ok := exactFilter(argv)
+		stripped, count := withoutGrepCount(argv)
+		f, ok := exactFilter(stripped)
 		if !ok {
 			return nil, false
 		}
 		plan.Filters = append(plan.Filters, f)
+		if count {
+			plan.Filters = append(plan.Filters, filterArg{Type: "wc", Expr: "lines"})
+			plan.translated("pipe.grep-c", fmt.Sprintf("`| %s` became a %s filter and a wc lines filter", quoteArgv(argv), f.Type))
+			continue
+		}
 		plan.translated("pipe."+f.Type, fmt.Sprintf("`| %s` became a %s filter", quoteArgv(argv), f.Type))
 	}
 	return plan, true
@@ -157,12 +163,16 @@ func (r refuser) translateCall(st *syntax.Stmt) (*Plan, bool) {
 	}
 	plan := &Plan{}
 	for _, a := range call.Assigns {
-		if a.Value == nil || a.Array != nil || a.Append || dynamicKind(a.Value) != "" {
+		if a.Value == nil || a.Array != nil || a.Append || dynamicKind(a.Value) != "" || hasUnquotedTildeAfterColon(a.Value) {
 			return nil, false
 		}
 		v, err := expand.Literal(&expand.Config{}, a.Value)
 		if err != nil {
 			return nil, false
+		}
+		if home, changed := expandTilde(a.Value, v); changed {
+			v = home
+			plan.translated("tilde", fmt.Sprintf("`~` in %s became %s, as a shell expands it", a.Name.Value, v))
 		}
 		if plan.Env == nil {
 			plan.Env = map[string]string{}
@@ -177,6 +187,10 @@ func (r refuser) translateCall(st *syntax.Stmt) (*Plan, bool) {
 		v, err := expand.Literal(&expand.Config{}, w)
 		if err != nil {
 			return nil, false
+		}
+		if home, changed := expandTilde(w, v); changed {
+			plan.translated("tilde", fmt.Sprintf("`%s` became %s, as a shell expands it", v, home))
+			v = home
 		}
 		plan.Argv = append(plan.Argv, v)
 	}

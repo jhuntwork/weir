@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,8 +17,8 @@ import (
 // pipeline dependent calls such as job_start then job_get.
 var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true, "log_query": true}
 
-// maxInFlight bounds concurrently running async requests. When it is reached
-// the reader waits, which applies backpressure to the client.
+// maxInFlight bounds concurrently running async requests. A request beyond it
+// is answered at once with busyMessage, so the reader never waits.
 const maxInFlight = 16
 
 // shutdownDrain is how long in-flight requests may keep running after stdin
@@ -162,10 +162,7 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer s.jobs.Shutdown()
-	scanner := bufio.NewScanner(in)
-	const maxLineSize = 1 * 1024 * 1024
-	buf := make([]byte, 0, 64*1024)
-	scanner.Buffer(buf, maxLineSize)
+	reader := newRequestReader(in, maxRequestBytes)
 
 	enc := json.NewEncoder(out)
 
@@ -177,8 +174,21 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	cancelSlots := make(chan struct{}, maxCancelsInFlight)
 	pending := newInflight()
 
-	for scanner.Scan() {
-		line := scanner.Bytes()
+	var scanErr error
+	for {
+		line, err := reader.next()
+		if errors.Is(err, errRequestTooLarge) {
+			// One oversized request must not end the session and every job in it.
+			// Drop it, answer it if its id can be found, and keep reading.
+			s.writeError(enc, line, -32600, fmt.Sprintf("request too large: weir reads requests up to %d MiB, and this one was dropped. Nothing was run. Send a large input as a file the command reads instead.", maxRequestBytes>>20))
+			continue
+		}
+		if err != nil {
+			if err != io.EOF {
+				scanErr = err
+			}
+			break
+		}
 		if len(line) == 0 {
 			continue
 		}
@@ -224,7 +234,6 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		}
 		s.handle(reqCtx, enc, &req)
 	}
-	scanErr := scanner.Err()
 
 	// Stdin is closed. Let in-flight requests answer, then cancel stragglers
 	// such as a long job_wait so shutdown is prompt.
@@ -240,8 +249,8 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 		<-drained
 	}
 
-	if scanErr != nil && scanErr != io.EOF {
-		return fmt.Errorf("scan: %w", scanErr)
+	if scanErr != nil {
+		return fmt.Errorf("read request: %w", scanErr)
 	}
 	return nil
 }
@@ -275,6 +284,8 @@ func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
 		})
 	case "notifications/initialized":
 		// No response required.
+	case "ping":
+		s.writeResult(enc, req.ID, struct{}{})
 	case "tools/list":
 		s.writeResult(enc, req.ID, map[string]any{"tools": s.tools})
 	case "tools/call":
