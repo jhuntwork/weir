@@ -189,6 +189,41 @@ created with mode 0600, in a 0700 directory when weir creates it, and weir
 tightens its own existing metrics files to 0600. If the directory cannot be
 used, weir starts without telemetry and says so on stderr.
 
+### Measuring whether it works
+
+Telemetry is one JSON line per call, so whether weir is shaping habits can be
+read off the files. Replace the directory with `--metrics-dir` if you set one.
+
+Shell habits still being refused, by kind. A falling count means agents are
+learning the structured forms:
+
+```sh
+cat ~/.local/share/weir/metrics/*.jsonl \
+  | jq -r 'select((.rejection_reason // "") | startswith("shell.")) | .rejection_reason' \
+  | sort | uniq -c | sort -rn
+```
+
+Habits that were translated and run, by kind (`cd`, `env`, `merge-stderr`, `stdin`,
+`git-C`, `pipe.head`, `pipe.grep`, ...). A habit that is common here is one worth
+stating in the instructions:
+
+```sh
+cat ~/.local/share/weir/metrics/*.jsonl \
+  | jq -r 'select(.translated) | .translated[]' | sort | uniq -c | sort -rn
+```
+
+Commands run more than once in the same directory. A high count means agents are
+running a command again to see more of its output, which stored output is meant
+to prevent:
+
+```sh
+cat ~/.local/share/weir/metrics/*.jsonl \
+  | jq -s -r '[.[] | select(.tool=="run" and .allowed==true)]
+      | group_by(.cwd + "\u0000" + .command)
+      | map(select(length > 1) | {command: .[0].command, times: length})
+      | sort_by(-.times) | .[] | "\(.times)x  \(.command)"'
+```
+
 ## Tools
 
 Tools that can block (`run`, `find`, `job_wait`, `job_cancel`, `log_query`) are

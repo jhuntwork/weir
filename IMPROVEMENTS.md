@@ -641,3 +641,69 @@ have it. Add it behind a build tag or skip when `swamp` is not installed.
    habit unchanged.
 3. **N2.** What should `filters` mean for a command that outlives the soft wait?
 4. Separate PRs per phase, or one branch?
+
+## Measured: weir against bash
+
+An agent with `read` plus weir (no bash) and an agent with `read` plus bash were
+given the same two prompts in a fresh copy of the same project, through `pi -p`
+with the weir tools declared directly. Tasks: run a test suite whose verbose
+output is about 5,100 lines with two failures in the middle ("which tests fail
+and why"), and run a script that takes 45 seconds, prints a warning halfway and a
+summary at the end ("report the summary line and any warnings"). Two models
+(claude-sonnet-5.5, three trials per cell; kimi-k3, two). The harness is in
+`~/weir-scratch/h2h` (`run-arm.sh`, `summarize.jq`, `trace.jq`), not in this
+repository. The provider reports no token counts, so "KB" is the size of tool
+results that entered the context.
+
+All 22 sessions gave the right answer. Means per cell:
+
+| model | task | arm | turns | calls | KB read |
+|---|---|---|---|---|---|
+| sonnet | tests | bash | 3.7 | 2.7 | 2.3 |
+| sonnet | tests | weir | 4.0 | 5.0 | 4.8 |
+| sonnet | apply | bash | 2.0 | 1.0 | 1.9 |
+| sonnet | apply | weir | 3.0 | 2.0 | 3.2 |
+| kimi | tests | bash | 4.5 | 5.0 | 27.3 |
+| kimi | tests | weir | 4.5 | 4.5 | 3.9 |
+| kimi | apply | bash | 2.5 | 1.5 | 2.1 |
+| kimi | apply | weir | 3.0 | 2.0 | 3.2 |
+
+What it shows:
+
+- **Weir does not beat bash on a tidy run.** A capable agent with bash reads the
+  test file, sees that `-v` is noisy, and runs its own `go test | grep`: two or
+  three calls and 2 KB. Weir costs a turn or two more (it explores with `find`,
+  and one command per call cannot batch `ls; cat a b c`).
+- **Weir bounds the bad run.** One kimi bash session took a 53 KB result into its
+  context; the same model with weir peaked at 18 KB before the fixes below and
+  4.8 KB after.
+- **A slow command costs one extra turn.** Bash blocks for the 45 seconds in one
+  call. Weir hands over at 20 seconds, so the agent makes a second call. That is
+  the price of never killing a command and of not depending on a client timeout.
+- **Neither model wrote shell syntax once it saw the tool list.** No pipe or `&&`
+  reached weir in any of the 11 weir sessions, so the translations in this plan
+  were not exercised by these tasks.
+
+What reading the traces changed, each fixed test-first:
+
+- `./apply.sh` failed with "not found in PATH": the allowlist is by name and the
+  lookup ignored the path. A weir agent took 8 calls and 5 errors for a one-line
+  task. (`9a0df76`)
+- A regex with lookahead gave no way forward. (`b6ff34d`)
+- A 47-line, 2 KB log was trimmed by a 40-line cap and the agent spent a call on a
+  line it had been shown. The default is now 100 lines or 6 KiB (`5df98a0`). That
+  alone made a failing test run more expensive, because the first screen filled
+  with noise, so output that does not fit now gets a digest of half the budget
+  (`e72ade7`).
+- A model wrote its own `job_wait` call without `include_output` and spent three
+  calls fetching the result it had waited for; the output is now the default.
+  The same model asked `log_query` for `lines: "-30"`, which was an error; it now
+  means the last 30 lines. (`5085fca`)
+
+What it does not show, and the limits of the measurement: two tasks, one project,
+two models, two or three trials each, a provider with no token counts. pi's
+default is not to declare MCP tools at all (`exposure: codemode`), and
+`--tools read` hid them even so, so a default pi setup cannot choose weir over
+bash; the experiment set `exposure: direct` and listed `mcp__weir__*` in
+`--tools`. How the weir tools are exposed is a client decision that decides
+adoption more than anything here.
