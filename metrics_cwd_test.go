@@ -45,7 +45,7 @@ func TestMetricsRecordTheDirectoryTheCommandRanIn(t *testing.T) {
 	call(t, s, "run", map[string]any{"command": "echo omitted"})
 	call(t, s, "run", map[string]any{"command": "echo relative", "cwd": "testdata/../."})
 	call(t, s, "run", map[string]any{"command": "echo absolute", "cwd": abs})
-	call(t, s, "run", map[string]any{"command": "echo a && echo b"}) // refused
+	call(t, s, "run", map[string]any{"command": "echo a || echo b"}) // refused
 	call(t, s, "run", map[string]any{"command": "sh -c x"})          // denied
 	mc.Close()
 

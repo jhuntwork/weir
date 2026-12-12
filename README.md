@@ -226,18 +226,28 @@ would give:
 | `cmd \| grep [-i] [-v] [-F] PATTERN` | a `grep` filter, when the pattern means the same in both regex dialects |
 | `cmd \| grep -c PATTERN` | a `grep` filter and a `wc` lines filter |
 | `~`, `~/path`, `~user/path` | the home directory, as a shell expands it |
+| `a && b && c` | `steps`: each command runs in turn, stopping at the first that fails |
 
 The exit code of a translated pipeline is the command's own, not the last stage's.
 `sort` and `uniq` are not translated: `sort -n` breaks ties by comparing whole
 lines, and plain `sort` follows the locale, so the result would not be the same.
 
-Everything else that needs a shell (`;`, `&&` between commands, `||`, redirects
-to files, `$(...)`, `$VAR`, a pipe into `awk` or `sort`, compound commands) is
-**refused before anything runs**, because passing those to the program as literal
-arguments does real damage (`mkdir -p out && cd out` would create directories
-named `&&` and `cd`). Each refusal names the construct and gives the call that
-works. A `cd` inside an `&&` chain is given back as the `cwd` of the calls after
-it, never as a call of its own.
+An `&&` chain runs as a sequence, the way a shell runs it: each command in turn,
+stopping at the first that exits non-zero. Each command is an ordinary run, with
+its own stored output, view and metrics record, and keeps its own translations:
+a `cd DIR` in the chain becomes the `cwd` of the commands after it, and a pipe,
+`NAME=value` or here-document belongs to the command it is written on. The whole
+chain is checked before anything runs, so if any part of it would be refused on
+its own, none of it runs. The response gives one line for each step that passed,
+then the step that failed, or the last step, in full. It is reported as the
+equivalent `steps` call (see [run](#run)).
+
+Everything else that needs a shell (`;`, `||`, redirects to files, `$(...)`,
+`$VAR`, a pipe into `awk` or `sort`, compound commands) is **refused before
+anything runs**, because passing those to the program as literal arguments does
+real damage (`mkdir -p out; cd out` would create directories named `out;`, `cd`
+and `out`).
+Each refusal names the construct and gives the call that works.
 
 Apart from a leading `~`, nothing is expanded, and `{a,b}` is passed as written.
 An unquoted glob (`*`, `?`, `[...]`) that matches files is refused before
@@ -379,6 +389,16 @@ per-request timeout overrides, and output limits. `cwd` sets the working
 directory and defaults to the directory weir was started in. A `run` that reaches
 an explicit `timeout` is stopped, and the response gives the `job_start` call that
 runs the same command with no time limit.
+
+Instead of `command`, a call can give `steps`: a list of commands run in order,
+stopping at the first that fails, as `&&` does. Each step takes `command`, and
+optionally `cwd` (relative to the call's), `env`, `stdin`, `filters` and
+`merge_stderr`. On the call, `timeout` covers the whole sequence, and
+`merge_stderr`, `max_lines` and `max_bytes` apply to every step. Every step is
+checked before the first one starts. A sequence still running at the soft wait
+is handed over as one job: `job_get` shows the step it is on, and `job_wait`
+returns the sequence's result. Telemetry has one record per step, sharing a
+`sequence_id`, with the step's number in `step`.
 
 Output can be post-processed through a chain of filters applied left-to-right:
 

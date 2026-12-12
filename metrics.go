@@ -21,6 +21,8 @@ type MetricsEvent struct {
 	Subcommand        string            `json:"subcommand,omitempty"`
 	Cwd               string            `json:"cwd,omitempty"`           // where the command ran, absolute
 	CwdRequested      string            `json:"cwd_requested,omitempty"` // the cwd the call sent, if any
+	SequenceID        string            `json:"sequence_id,omitempty"`   // shared by the steps of one sequence
+	Step              int               `json:"step,omitempty"`          // the step's place in it, from 1
 	Env               map[string]string `json:"env,omitempty"`
 	RequestedTimeout  *int              `json:"requested_timeout,omitempty"`
 	RequestedMaxLines *int              `json:"requested_max_lines,omitempty"`

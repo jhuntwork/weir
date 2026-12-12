@@ -154,8 +154,9 @@ func TestRefusedCommandsNeverRecordInlineAssignmentValues(t *testing.T) {
 	for _, command := range []string{
 		"TOKEN=hunter2 echo hi | awk '{print}'",
 		"TOKEN=hunter2 echo hi; echo done",
-		"echo start && TOKEN=hunter2 echo hi",
+		"echo start || TOKEN=hunter2 echo hi",
 		"TOKEN=hunter2 echo hi > out.txt",
+		"TOKEN=hunter2 echo hi && echo b > out.txt", // a chain refused for another part
 	} {
 		if _, isErr := call(t, s, "run", map[string]any{"command": command}); !isErr {
 			t.Fatalf("%q should have been refused", command)
@@ -166,7 +167,7 @@ func TestRefusedCommandsNeverRecordInlineAssignmentValues(t *testing.T) {
 	if strings.Contains(got, "hunter2") {
 		t.Fatalf("an inline assignment value reached the metrics file: %s", got)
 	}
-	if strings.Count(got, "TOKEN=[redacted]") < 4 {
+	if strings.Count(got, "TOKEN=[redacted]") < 5 {
 		t.Fatalf("the names should be kept: %s", got)
 	}
 }
