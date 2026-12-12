@@ -58,7 +58,7 @@ func TestGlobMatchesSkipsDotFilesUnlessThePatternHasTheDot(t *testing.T) {
 	if got := globMatches(".*.go", dir); strings.Join(got, " ") != ".hidden.go" {
 		t.Fatalf("got %q", got)
 	}
-	if ref := globRefusal("ls [!a].go", dir); ref == nil || !strings.Contains(ref.Message, `"command":"ls b.go"`) {
+	if ref := globRefusal("ls [!a].go", dir, suggestion{}); ref == nil || !strings.Contains(ref.Message, `"command":"ls b.go"`) {
 		t.Fatalf("a shell's [!...] should mean not: %v", ref)
 	}
 }

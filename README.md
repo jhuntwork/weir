@@ -247,7 +247,11 @@ Everything else that needs a shell (`;`, `||`, redirects to files, `$(...)`,
 anything runs**, because passing those to the program as literal arguments does
 real damage (`mkdir -p out; cd out` would create directories named `out;`, `cd`
 and `out`).
-Each refusal names the construct and gives the call that works.
+Each refusal names the construct and gives the call that works. A suggested
+call keeps the request's `cwd`, `env`, `filters`, `merge_stderr`, `timeout`,
+`max_lines` and `max_bytes`, so it runs where the request would have run, and a
+`cd` in the command is resolved against that `cwd`. The request's `stdin` is not
+repeated; the refusal says to send it with the call that reads it.
 
 Apart from a leading `~`, nothing is expanded, and `{a,b}` is passed as written.
 An unquoted glob (`*`, `?`, `[...]`) that matches files is refused before

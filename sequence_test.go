@@ -131,7 +131,7 @@ func TestAndChainSaysATrailingCdChangesNothing(t *testing.T) {
 	s, _ := sequenceServer(t, nil)
 	dir := t.TempDir()
 	text, _ := call(t, s, "run", map[string]any{"command": "mkdir -p out && touch out/x && cd out", "cwd": dir})
-	if !exists(filepath.Join(dir, "out", "x")) || !strings.Contains(text, `Pass "cwd":"out"`) {
+	if !exists(filepath.Join(dir, "out", "x")) || !strings.Contains(text, fmt.Sprintf(`Pass "cwd":%q`, filepath.Join(dir, "out"))) {
 		t.Fatalf("the steps should run and the last cd be explained: %s", text)
 	}
 }

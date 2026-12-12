@@ -32,7 +32,7 @@ func scriptInterpreter(cfg *Config) string {
 // condition, a substitution, a filter that does not exist) is a script's job.
 // It is empty when no interpreter is allowed, so weir never offers what it would
 // then refuse.
-func (s *Server) scriptHint(ref *Refusal) string {
+func (s *Server) scriptHint(ref *Refusal, cwd string) string {
 	switch ref.ID {
 	case "shell.sequence", "shell.compound", "shell.substitution", "shell.variable", "shell.or", "shell.and", "shell.pipe":
 	default:
@@ -41,6 +41,9 @@ func (s *Server) scriptHint(ref *Refusal) string {
 	interp := scriptInterpreter(s.config)
 	if interp == "" {
 		return ""
+	}
+	if cwd != "" {
+		return fmt.Sprintf("\nFor a loop, a condition or parsing, write a short script instead: run {\"command\":%q,\"cwd\":%q,\"stdin\":\"<your script>\"}", interp, cwd)
 	}
 	return fmt.Sprintf("\nFor a loop, a condition or parsing, write a short script instead: run {\"command\":%q,\"stdin\":\"<your script>\"}", interp)
 }

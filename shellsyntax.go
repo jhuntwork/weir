@@ -35,12 +35,17 @@ func (r *Refusal) Error() string { return r.Message }
 // expanded: unquoted globs and {a,b} are passed as written, and a glob that
 // matches files is refused before the command runs (see globRefusal).
 func splitCommand(input string) ([]string, *Refusal) {
+	return splitCommandWith(input, suggestion{})
+}
+
+// splitCommandWith is splitCommand for a request with options of its own.
+func splitCommandWith(input string, base suggestion) ([]string, *Refusal) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(input), "")
 	if err != nil {
 		return nil, &Refusal{ID: "shell.parse", Message: fmt.Sprintf(
 			"Not run: the command could not be parsed: %v\nWeir has no shell. Quote arguments with single quotes, and send one plain command per call.", err)}
 	}
-	r := refuser{input: input}
+	r := refuser{input: input, base: base}
 	switch len(file.Stmts) {
 	case 0:
 		return nil, nil

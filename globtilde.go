@@ -200,17 +200,17 @@ const maxGlobSuggestion = 50
 // A shell would pass the files and weir would pass the pattern, so running it
 // would answer a different question. A pattern that matches nothing is passed
 // as written by a shell too, so it runs.
-func globRefusal(input, dir string) *Refusal {
+func globRefusal(input, dir string, base suggestion) *Refusal {
 	file := parseCommandText(input)
 	if file == nil {
 		return nil
 	}
-	return globRefusalIn(file, input, dir)
+	return globRefusalIn(file, input, dir, base)
 }
 
 // globRefusalIn is globRefusal for one part of a parsed command string, such
 // as one command of an `&&` chain, which runs in its own directory.
-func globRefusalIn(node syntax.Node, input, dir string) *Refusal {
+func globRefusalIn(node syntax.Node, input, dir string, base suggestion) *Refusal {
 	if dir == "" || !filepath.IsAbs(dir) {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -249,7 +249,7 @@ func globRefusalIn(node syntax.Node, input, dir string) *Refusal {
 			}
 			text = text[:hits[i].g.start] + strings.Join(quoted, " ") + text[hits[i].g.end:]
 		}
-		lines = append(lines, "To run it on those paths:", callText("run", suggestion{Command: text}))
+		lines = append(lines, "To run it on those paths:", refuser{input: input, base: base}.call("run", suggestion{Command: text}))
 	} else {
 		lines = append(lines, "List them with the find tool, then pass the ones you need.")
 	}

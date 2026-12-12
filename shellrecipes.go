@@ -14,16 +14,46 @@ import (
 
 // refuser builds the text of a refusal. Every refusal says that nothing ran and
 // then gives a call that works, built from the parsed command so the agent can
-// copy it.
-type refuser struct{ input string }
+// copy it. base holds the options the request came with, which every suggested
+// call carries, so a call copied from a refusal runs where the request would
+// have run.
+type refuser struct {
+	input string
+	base  suggestion
+}
+
+// call renders a suggested call with the request's options added. A directory
+// from a cd in the command is resolved against the request's cwd, and the
+// command's own filters come before the request's, as they would have run.
+func (r refuser) call(tool string, s suggestion) string {
+	b := r.base
+	s.Cwd = joinDir(b.Cwd, s.Cwd)
+	s.Env = mergeEnv(b.Env, s.Env)
+	if s.Timeout == nil {
+		s.Timeout = b.Timeout
+	}
+	if tool == "run" {
+		s.Filters = append(append([]filterArg(nil), s.Filters...), b.Filters...)
+		s.MergeStderr = s.MergeStderr || b.MergeStderr
+		if s.MaxLines == nil {
+			s.MaxLines = b.MaxLines
+		}
+		if s.MaxBytes == nil {
+			s.MaxBytes = b.MaxBytes
+		}
+	}
+	return callText(tool, s)
+}
 
 // suggestion is a corrected tool call.
 type suggestion struct {
-	Command string            `json:"command"`
-	Cwd     string            `json:"cwd,omitempty"`
-	Env     map[string]string `json:"env,omitempty"`
-	Filters []filterArg       `json:"filters,omitempty"`
-	Timeout *int              `json:"timeout,omitempty"`
+	Command  string            `json:"command"`
+	Cwd      string            `json:"cwd,omitempty"`
+	Env      map[string]string `json:"env,omitempty"`
+	Filters  []filterArg       `json:"filters,omitempty"`
+	Timeout  *int              `json:"timeout,omitempty"`
+	MaxLines *int              `json:"max_lines,omitempty"`
+	MaxBytes *int              `json:"max_bytes,omitempty"`
 	// MergeStderr is shown after the other options, so a call reads naturally.
 	MergeStderr bool `json:"merge_stderr,omitempty"`
 }
@@ -107,7 +137,7 @@ func (r refuser) commandWords(st *syntax.Stmt, allowStderrRedirects bool) ([]str
 func (r refuser) sequence(stmts []*syntax.Stmt) *Refusal {
 	lines := []string{headline("several commands in one call"), "Make one call per command:"}
 	for _, st := range stmts {
-		lines = append(lines, callText("run", suggestion{Command: r.src(st.Cmd)}))
+		lines = append(lines, r.call("run", suggestion{Command: r.src(st.Cmd)}))
 	}
 	lines = append(lines, "Make a later call only if the earlier ones succeeded: read each result first. Calls that do not depend on each other can be made at the same time.")
 	return refusalOf("shell.sequence", lines...)
@@ -117,7 +147,7 @@ func (r refuser) background(st *syntax.Stmt) *Refusal {
 	return refusalOf("shell.background",
 		headline("`&` (a background job)"),
 		"Start long-running commands with job_start, then follow them with job_wait and job_logs:",
-		callText("job_start", suggestion{Command: r.src(st.Cmd)}))
+		r.call("job_start", suggestion{Command: r.src(st.Cmd)}))
 }
 
 func (r refuser) compound(what string) *Refusal {
@@ -127,7 +157,7 @@ func (r refuser) compound(what string) *Refusal {
 func (r refuser) cd(argv []string) *Refusal {
 	lines := []string{headline("`cd`"), "Weir keeps no shell state between calls, so `cd` changes nothing for the next call. Pass the directory as cwd on the call that needs it:"}
 	if len(argv) == 2 {
-		lines = append(lines, callText("run", suggestion{Command: "<command>", Cwd: argv[1]}))
+		lines = append(lines, r.call("run", suggestion{Command: "<command>", Cwd: argv[1]}))
 	}
 	return refusalOf("shell.cd", lines...)
 }
@@ -165,7 +195,7 @@ func (r refuser) redirect(st *syntax.Stmt) *Refusal {
 	}
 	lines := []string{headline("a redirect (`>`, `<`, `2>&1`)"), why}
 	if st.Cmd != nil {
-		lines = append(lines, "Run the command without it:", callText("run", suggestion{Command: r.src(st.Cmd)}))
+		lines = append(lines, "Run the command without it:", r.call("run", suggestion{Command: r.src(st.Cmd)}))
 	}
 	return refusalOf("shell.redirect", lines...)
 }
@@ -192,7 +222,7 @@ func (r refuser) assignment(call *syntax.CallExpr) *Refusal {
 	command := strings.TrimSpace(r.input[int(call.Args[0].Pos().Offset()):int(call.End().Offset())])
 	return refusalOf("shell.assignment", head,
 		"Set environment variables with the env parameter:",
-		callText("run", suggestion{Command: command, Env: env}))
+		r.call("run", suggestion{Command: command, Env: env}))
 }
 
 func (r refuser) dynamic(id string, call *syntax.CallExpr) *Refusal {
@@ -209,7 +239,7 @@ func (r refuser) dynamic(id string, call *syntax.CallExpr) *Refusal {
 	})
 	lines := []string{headline("a command substitution (`$(...)` or backticks)")}
 	if inner != "" {
-		lines = append(lines, "Run the inner command first, then use its output as an argument in the next call:", callText("run", suggestion{Command: inner}))
+		lines = append(lines, "Run the inner command first, then use its output as an argument in the next call:", r.call("run", suggestion{Command: inner}))
 	}
 	return refusalOf("shell.substitution", lines...)
 }
@@ -261,7 +291,7 @@ func (r refuser) pipe(b *syntax.BinaryCmd) *Refusal {
 	head := headline("a pipe (`|`)")
 	s, notes, unmapped, ok := r.pipelineSuggestion(b)
 	if ok {
-		lines := []string{head, "Filters do the same job, inside the call:", callText("run", s),
+		lines := []string{head, "Filters do the same job, inside the call:", r.call("run", s),
 			"The whole output is stored, so you can read more of it with log_query without running the command again."}
 		return refusalOf("shell.pipe", append(lines, notes...)...)
 	}
@@ -270,7 +300,7 @@ func (r refuser) pipe(b *syntax.BinaryCmd) *Refusal {
 	if _, plain := r.commandWords(stages[0], true); plain {
 		lines = append(lines,
 			"Run the first command on its own. Its whole output is stored, and log_query can search it (grep, lines, filters):",
-			callText("run", suggestion{Command: r.src(stages[0].Cmd)}))
+			r.call("run", suggestion{Command: r.src(stages[0].Cmd)}))
 	}
 	return refusalOf("shell.pipe", lines...)
 }
@@ -301,7 +331,7 @@ func (r refuser) and(b *syntax.BinaryCmd) *Refusal {
 		if argv, plain := r.staticArgv(items[0]); plain && len(argv) == 2 && argv[0] == "cd" {
 			if s, notes, ok := r.suggestionFor(items[1]); ok {
 				s.Cwd = argv[1]
-				lines := []string{head, "`cd` only changes the directory of a shell. Pass the directory as cwd:", callText("run", s)}
+				lines := []string{head, "`cd` only changes the directory of a shell. Pass the directory as cwd:", r.call("run", s)}
 				return refusalOf("shell.and", append(lines, notes...)...)
 			}
 		}
@@ -322,7 +352,7 @@ func (r refuser) and(b *syntax.BinaryCmd) *Refusal {
 			s, notes = suggestion{Command: r.src(it)}, nil
 		}
 		s.Cwd = joinDir(cwd, s.Cwd)
-		lines = append(lines, callText("run", s))
+		lines = append(lines, r.call("run", s))
 		lines = append(lines, notes...)
 		calls++
 	}
@@ -340,12 +370,12 @@ func (r refuser) or(b *syntax.BinaryCmd) *Refusal {
 	if argv, plain := r.staticArgv(b.Y); plain && len(argv) == 1 && argv[0] == "true" {
 		return refusalOf("shell.or", head,
 			"`|| true` hides a failing exit status. Here a failing command still returns its output and its exit_code, so drop it:",
-			callText("run", suggestion{Command: r.src(b.X)}))
+			r.call("run", suggestion{Command: r.src(b.X)}))
 	}
 	return refusalOf("shell.or", head,
 		"Run the first command, read its exit_code, and run the fallback only if you need it:",
-		callText("run", suggestion{Command: r.src(b.X)}),
-		callText("run", suggestion{Command: r.src(b.Y)}))
+		r.call("run", suggestion{Command: r.src(b.X)}),
+		r.call("run", suggestion{Command: r.src(b.Y)}))
 }
 
 // filterNames are the commands a pipe stage can name that have a filter of the

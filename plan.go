@@ -33,6 +33,12 @@ func (p *Plan) translated(id, note string) {
 // options; a plain command passes through; everything else is refused with the
 // call that works.
 func planCommand(input string) (*Plan, *Refusal) {
+	return planCommandWith(input, suggestion{})
+}
+
+// planCommandWith is planCommand for a request with options of its own, which
+// the calls a refusal suggests carry.
+func planCommandWith(input string, base suggestion) (*Plan, *Refusal) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(input), "")
 	if err != nil && strings.Contains(err.Error(), "herestring") {
 		// `cmd <<< text` is not POSIX, but agents write it constantly and it means
@@ -43,13 +49,13 @@ func planCommand(input string) (*Plan, *Refusal) {
 		}
 	}
 	if err == nil && len(file.Stmts) == 1 {
-		r := refuser{input: input}
+		r := refuser{input: input, base: base}
 		if plan, ok := r.translate(file.Stmts[0]); ok {
 			plan.normalizeGit()
 			return plan, nil
 		}
 	}
-	argv, ref := splitCommand(input)
+	argv, ref := splitCommandWith(input, base)
 	if ref != nil {
 		if ref.Logged == "" {
 			if redacted := redactAssignmentsIn(input); redacted != input {
