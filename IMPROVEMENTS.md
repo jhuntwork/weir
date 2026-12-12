@@ -378,7 +378,7 @@ omitted range, then the rest of the budget from the end. Stderr lines that fall
 in the omitted middle are listed with their line numbers. ANSI escapes and
 carriage-return progress are removed, and runs of three or more identical lines
 fold into one line with a count. Over-long lines are clipped with the cut size
-stated. The default budget is 40 lines or 4 KiB (`defaultViewLines`,
+stated. The default budget is 100 lines or 6 KiB (`defaultViewLines`,
 `defaultViewBytes`) and applies only when a log store is on and neither
 `--max-lines`/`--max-bytes` nor a per-request value is set, so a response is
 never cut without a way to read the rest. The hard limits stay at 1000 lines
@@ -413,8 +413,11 @@ and bounded view plus: the log path, total lines, total bytes, and whether the
 response was truncated. A wrong `head` length no longer needs a rerun.
 
 Response shape, tuned for token spend:
-- The response budget is a server default (start at 40 lines or 4 KiB,
-  whichever is hit first), settable per client and per request. Weir cannot
+- The response budget is a server default (100 lines or 6 KiB, raised from
+  40 and 4 KiB after a head-to-head run: a 47 line, 2 KB output was trimmed and
+  the agent spent a call fetching a line it had already been shown; bytes are
+  what cost context, so the line cap only guards against very short lines),
+  whichever is hit first, settable per client and per request. Weir cannot
   see how much context the agent has left, so the budget is configuration, not
   something weir guesses.
 - Optional `intent`: `status` returns exit code, counts and error lines only;

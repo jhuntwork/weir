@@ -255,7 +255,7 @@ prefix, in the order weir read them. A stdout line is never split by a stderr
 line. A command that prints nothing stores nothing.
 
 **The response is bounded.** Unless `--max-lines` or `--max-bytes` is set, or the
-request passes `max_lines` or `max_bytes`, the budget is 40 lines or 4 KiB.
+request passes `max_lines` or `max_bytes`, the budget is 100 lines or 6 KiB.
 Output that fits comes back whole. Output that does not fit comes back as:
 
 - the first third of the budget,

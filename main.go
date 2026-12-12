@@ -17,8 +17,12 @@ const (
 	defaultMaxFindResults = 1000
 
 	// Default response budget for run when a log backs the rest of the output.
-	defaultViewLines = 40
-	defaultViewBytes = 4096
+	// Bytes are what cost an agent context, so they are the real limit. The line
+	// cap only stops very short lines from running on: a 47 line, 2 KB output sent
+	// an agent back for a line it had already been shown, which cost more than
+	// showing it.
+	defaultViewLines = 100
+	defaultViewBytes = 6144
 
 	// How long run waits before handing a command over to a job.
 	defaultSoftWait = 20 * time.Second
