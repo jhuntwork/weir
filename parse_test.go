@@ -54,12 +54,12 @@ func TestTokenize(t *testing.T) {
 		{
 			name:   "unterminated single quote",
 			input:  "git log 'oops",
-			errMsg: "unterminated single quote",
+			errMsg: "quote",
 		},
 		{
 			name:   "unterminated double quote",
 			input:  `git log "oops`,
-			errMsg: "unterminated double quote",
+			errMsg: "quote",
 		},
 		{
 			name:  "json arg in single quotes",

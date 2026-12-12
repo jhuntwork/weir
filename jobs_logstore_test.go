@@ -148,7 +148,7 @@ func TestJobOutputIsStoredAndQueryable(t *testing.T) {
 
 func TestJobLifecycleResponsesPointAtTheLogButNotItsContents(t *testing.T) {
 	s := newLoggedServer(t, nil)
-	j := finishedJob(t, s, `sh -c "echo $((6*7))-captured"`) // the output is not in the command text
+	j := finishedJob(t, s, `sh -c 'echo $((6*7))-captured'`) // the output is not in the command text
 	text, _ := call(t, s, "job_get", map[string]any{"id": j.ID})
 	if !strings.Contains(text, j.LogID) {
 		t.Fatalf("job_get should carry the log id: %q", text)

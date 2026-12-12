@@ -202,9 +202,12 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
 
 func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout int, attribution string) (*Job, error) {
-	parts, err := tokenize(command)
-	if err != nil || len(parts) == 0 {
-		return nil, fmt.Errorf("parse command: %w", err)
+	parts, ref := splitCommand(command)
+	if ref != nil {
+		return nil, ref
+	}
+	if len(parts) == 0 {
+		return nil, errors.New("empty command")
 	}
 	basename := filepath.Base(parts[0])
 	if !m.cfg.IsAllowed(basename) || !m.cfg.IsSubcommandAllowed(basename, parts[1:]) {

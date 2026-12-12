@@ -254,10 +254,12 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		return errorResult("max_bytes must be non-negative")
 	}
 
-	// Parse command string into binary + args.
-	parts, err := tokenize(args.Command)
-	if err != nil {
-		return errorResult("parse command: " + err.Error())
+	// Parse command string into binary + args. Shell syntax is refused before
+	// anything runs.
+	parts, ref := splitCommand(args.Command)
+	if ref != nil {
+		s.metrics.Record(refusedMetricsEvent(args, ref))
+		return errorResult(ref.Message)
 	}
 	if len(parts) == 0 {
 		return errorResult("empty command")

@@ -57,7 +57,9 @@ func runSh(t *testing.T, s *Server, script string, extra map[string]any) (string
 	return call(t, s, "run", args)
 }
 
-func shellQuote(s string) string { return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"` }
+// shellQuote quotes a script the way a careful caller would: in single
+// quotes, so that the shell weir does not have leaves `$` alone.
+func shellQuote(s string) string { return `'` + strings.ReplaceAll(s, `'`, `'"'"'`) + `'` }
 
 func onlyLog(t *testing.T, s *Server) LogListEntry {
 	t.Helper()
