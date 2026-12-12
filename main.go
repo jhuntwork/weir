@@ -32,7 +32,7 @@ func main() {
 	cfg, mCfg, err := loadFromArgs()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] %v\n", err)
-		fmt.Fprintf(os.Stderr, "usage: weir --run-allow cmd1,cmd2,cmd3 [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
+		fmt.Fprintf(os.Stderr, "usage: weir [--run-allow cmd1,cmd2:sub1;sub2] [--run-deny cmd1,cmd2] [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
 		os.Exit(1)
 	}
 
@@ -43,7 +43,7 @@ func main() {
 		}
 	}()
 
-	fmt.Fprintf(os.Stderr, "[weir] ready (%d commands whitelisted)\n", len(cfg.Commands))
+	fmt.Fprintf(os.Stderr, "[weir] ready (%s)\n", readyMessage(cfg))
 	server := NewServer(cfg, version, metrics)
 	if err := server.Serve(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] error: %v\n", err)
@@ -114,6 +114,7 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 
 func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	var allowList string
+	var denyList string
 	var findDenyPaths string
 	timeout := 0 // no limit: a slow command is handed over to a job, never killed
 	softWait := defaultSoftWait
@@ -144,6 +145,12 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 				return nil, nil, err
 			}
 			allowList = value
+		case "--run-deny":
+			value, err := next()
+			if err != nil {
+				return nil, nil, err
+			}
+			denyList = value
 		case "--find-deny":
 			value, err := next()
 			if err != nil {
@@ -204,12 +211,10 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 		}
 	}
 
-	if allowList == "" {
-		return nil, nil, fmt.Errorf("--run-allow is required")
-	}
-
 	cfg := &Config{
 		Commands: make(map[string]CommandConfig),
+		AllowAny: allowList == "", // no allowlist: any command runs except the denied ones
+		Deny:     make(map[string]bool),
 		Defaults: DefaultConfig{
 			MaxOutputLines: maxLines,
 			MaxOutputBytes: maxBytes,
@@ -249,6 +254,18 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 			cfg.Commands[name] = CommandConfig{Subcommands: subcommands}
 		} else {
 			cfg.Commands[entry] = CommandConfig{}
+		}
+	}
+	// Shells are denied unless an operator listed one on purpose. --run-deny adds
+	// to that, and a denied name never runs even if it is also allowed.
+	for name := range shellNames {
+		if _, listed := cfg.Commands[name]; !listed {
+			cfg.Deny[name] = true
+		}
+	}
+	for _, name := range strings.Split(denyList, ",") {
+		if name = strings.TrimSpace(name); name != "" {
+			cfg.Deny[name] = true
 		}
 	}
 	if findDenyPaths != "" {

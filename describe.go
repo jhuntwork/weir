@@ -21,7 +21,7 @@ var scriptInterpreters = []struct{ name, command string }{
 // interpreter limited to certain subcommands cannot be given a script.
 func scriptInterpreter(cfg *Config) string {
 	for _, in := range scriptInterpreters {
-		if c, ok := cfg.Commands[in.name]; ok && len(c.Subcommands) == 0 {
+		if c := cfg.Commands[in.name]; cfg.Available(in.name) && len(c.Subcommands) == 0 {
 			return in.command
 		}
 	}
@@ -119,9 +119,13 @@ merge_stderr sends stderr down the same stream, in order, so filters see both (t
 	if wait := s.config.Defaults.SoftWait; wait > 0 {
 		fmt.Fprintf(&d, "\n\nA command still running after %gs is not killed. It keeps running as a job, and the response gives the job_wait, job_logs and job_cancel calls to follow it. Only a timeout you set stops it.", wait.Seconds())
 	}
-	if _, ok := s.config.Commands["swamp"]; ok {
+	if s.config.Available("swamp") {
 		d.WriteString("\n\nIf the work needs a command that is not allowed, the answer is usually a swamp extension, not a wider allowlist. A recurring capability belongs in structured, validated tooling.")
 	}
-	d.WriteString("\n\nAllowed commands for this session: " + strings.Join(allowed, ", "))
+	if s.config.AllowAny {
+		d.WriteString("\n\nAny command runs except shells (" + strings.Join(s.config.DeniedNames(), ", ") + ").")
+	} else {
+		d.WriteString("\n\nAllowed commands for this session: " + strings.Join(allowed, ", "))
+	}
 	return d.String()
 }

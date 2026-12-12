@@ -14,6 +14,9 @@ import (
 // only when the suggested swamp subcommands are allowed, and a substitute is
 // named only if it exists here.
 func deniedMessage(cfg *Config, basename string, parts []string, reason string) string {
+	if reason == "shell_denied" {
+		return shellDeniedMessage(cfg, basename)
+	}
 	intent := basename
 	if len(parts) > 1 && !strings.HasPrefix(parts[1], "-") {
 		intent += " " + parts[1]
@@ -27,6 +30,8 @@ func deniedMessage(cfg *Config, basename string, parts []string, reason string) 
 		detail = "This command requires an explicit allowed subcommand."
 	case "subcommand_not_allowed":
 		detail = fmt.Sprintf("Allowed direct subcommands for %q: %s.", basename, strings.Join(cfg.Commands[basename].Subcommands, ", "))
+	case "command_denied":
+		detail = fmt.Sprintf("Command %q is denied in this setup.", basename)
 	default:
 		detail = fmt.Sprintf("Command %q is not in Weir's direct allowlist.", basename)
 	}
@@ -47,6 +52,9 @@ func deniedMessage(cfg *Config, basename string, parts []string, reason string) 
 
 // allowedSummary lists what can be run, so the agent can pick without guessing.
 func allowedSummary(cfg *Config) string {
+	if cfg.AllowAny {
+		return "Any command runs here except: " + strings.Join(cfg.DeniedNames(), ", ") + "."
+	}
 	names := make([]string, 0, len(cfg.Commands))
 	for name := range cfg.Commands {
 		names = append(names, name)
@@ -69,7 +77,7 @@ func allowedSummary(cfg *Config) string {
 // swampHandoff is the Swamp-first guidance. It names only the swamp
 // subcommands that are allowed, and says nothing when there are none.
 func swampHandoff(cfg *Config, basename string) string {
-	if !cfg.IsAllowed("swamp") {
+	if !cfg.Available("swamp") {
 		return ""
 	}
 	ext := cfg.IsSubcommandAllowed("swamp", []string{"extension"})
@@ -102,7 +110,7 @@ func swampHandoff(cfg *Config, basename string) string {
 // substituteHint names the weir way to do what a denied command was usually
 // reached for. It only points at things that exist in this setup.
 func substituteHint(cfg *Config, basename string) string {
-	hasRg := cfg.IsAllowed("rg")
+	hasRg := cfg.Available("rg")
 	switch basename {
 	case "ls":
 		return `To list files, use the find tool, for example find {"path":"."}.`
@@ -126,4 +134,15 @@ func substituteHint(cfg *Config, basename string) string {
 		return "Weir has no shell, so there is nothing to run a script in. Run the command directly, and use filters, cwd and env for what a shell would do."
 	}
 	return ""
+}
+
+// shellDeniedMessage is the refusal for a shell. It is not about permission: weir
+// runs a command without one, and says what each shell habit becomes.
+func shellDeniedMessage(cfg *Config, basename string) string {
+	msg := fmt.Sprintf("%q is a shell, and weir runs one command at a time without one. What a shell was for becomes options of the call: `cd` is cwd, `NAME=value` is env, pipes are filters, `2>&1` is merge_stderr, and a here-document is stdin.\n"+
+		`For example: run {"command":"go test ./...","cwd":"/path/to/repo","merge_stderr":true,"filters":[{"type":"tail","expr":"50"}]}`, basename)
+	if interp := scriptInterpreter(cfg); interp != "" {
+		msg += fmt.Sprintf("\nFor a loop, a condition or parsing, write a short script instead: run {\"command\":%q,\"stdin\":\"<your script>\"}", interp)
+	}
+	return msg
 }

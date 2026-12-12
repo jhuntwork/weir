@@ -164,6 +164,12 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 }
 
 func runRejectionReason(cfg *Config, basename string, args []string) string {
+	if cfg.Deny[basename] {
+		if shellNames[basename] {
+			return "shell_denied"
+		}
+		return "command_denied"
+	}
 	if !cfg.IsAllowed(basename) {
 		return "command_not_allowed"
 	}

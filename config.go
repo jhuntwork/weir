@@ -4,13 +4,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 // Config defines the whitelist and default behavior.
 type Config struct {
-	Commands      map[string]CommandConfig
+	Commands map[string]CommandConfig
+	AllowAny bool            // no allowlist: any command runs except those in Deny
+	Deny     map[string]bool // never run, whatever else says
+
 	Defaults      DefaultConfig
 	FindDenyPaths []string // additional paths to reject in find tool
 	Jobs          JobConfig
@@ -54,20 +58,60 @@ type DefaultConfig struct {
 	SoftWait time.Duration
 }
 
-// IsAllowed checks whether a command basename is in the whitelist.
+// shellNames are the shells weir does not run unless an operator lists one on
+// purpose. The point is the habit: a shell hides the structure weir gives an
+// agent (cwd, env, filters, stdin). It is not a security boundary, since an
+// interpreter or a wrapper can still reach a shell.
+var shellNames = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "ash": true, "ksh": true,
+	"mksh": true, "csh": true, "tcsh": true, "fish": true,
+}
+
+// IsAllowed reports whether a command may run. A name that is denied never runs.
+// Otherwise a name on the allowlist runs, and with no allowlist (AllowAny)
+// anything else does too.
 func (c *Config) IsAllowed(basename string) bool {
-	_, ok := c.Commands[basename]
-	return ok
+	if c.Deny[basename] {
+		return false
+	}
+	if _, ok := c.Commands[basename]; ok {
+		return true
+	}
+	return c.AllowAny
+}
+
+// Available is IsAllowed and, when nothing was listed, also installed. It is for
+// advice (an interpreter to script with, a tool to search with) so weir never
+// recommends what would fail.
+func (c *Config) Available(basename string) bool {
+	if !c.IsAllowed(basename) {
+		return false
+	}
+	if _, listed := c.Commands[basename]; listed {
+		return true
+	}
+	_, err := lookPath(basename)
+	return err == nil
+}
+
+// DeniedNames lists what is denied, shells first-class, sorted.
+func (c *Config) DeniedNames() []string {
+	names := make([]string, 0, len(c.Deny))
+	for name := range c.Deny {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // IsSubcommandAllowed checks whether the first argument is an allowed
 // subcommand. Restricted commands intentionally use the canonical form
 // "command subcommand [args...]"; flags before the subcommand are rejected.
 func (c *Config) IsSubcommandAllowed(basename string, args []string) bool {
-	cmd, ok := c.Commands[basename]
-	if !ok {
+	if !c.IsAllowed(basename) {
 		return false
 	}
+	cmd := c.Commands[basename] // zero when nothing was listed
 	if len(cmd.Subcommands) == 0 {
 		return true // no restriction
 	}
@@ -174,4 +218,14 @@ func lookPath(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("%q not found in PATH", name)
+}
+
+// readyMessage says which mode weir is in, so a person reading the log or a
+// harness reading stderr is never left believing an allowlist protects them when
+// there is none.
+func readyMessage(cfg *Config) string {
+	if cfg.AllowAny {
+		return "any command except shells, no allowlist: " + strings.Join(cfg.DeniedNames(), " ") + " are denied"
+	}
+	return fmt.Sprintf("%d commands allowlisted", len(cfg.Commands))
 }

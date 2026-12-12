@@ -60,9 +60,37 @@ type initializeResult struct {
 
 // Tool is the public description sent to clients via tools/list.
 type Tool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"inputSchema"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	InputSchema any              `json:"inputSchema"`
+	Annotations *ToolAnnotations `json:"annotations,omitempty"`
+}
+
+// ToolAnnotations are the MCP hints a client uses to decide when to ask before
+// calling a tool. They have to be true: weir may run any command, so run is not
+// read-only, and a harness should be able to see that.
+type ToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
+func ptr(b bool) *bool { return &b }
+
+// annotationsFor is what each tool does to the world. run and job_start run
+// arbitrary programs, so they are destructive and open-world. The read tools only
+// read weir's own state or the file tree.
+func annotationsFor(name string) *ToolAnnotations {
+	switch name {
+	case "run", "job_start":
+		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), OpenWorldHint: ptr(true)}
+	case "job_cancel", "job_cleanup":
+		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
+	case "find", "job_get", "job_wait", "job_list", "job_logs", "log_query", "log_list":
+		return &ToolAnnotations{ReadOnlyHint: ptr(true), DestructiveHint: ptr(false), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
+	}
+	return nil
 }
 
 // ToolResult is what MCP clients expect from tools/call.
@@ -317,6 +345,9 @@ func (s *Server) writeResponse(enc *json.Encoder, resp response) {
 }
 
 func (s *Server) register(t Tool, h toolHandler) {
+	if t.Annotations == nil {
+		t.Annotations = annotationsFor(t.Name)
+	}
 	s.tools = append(s.tools, t)
 	s.handlers[t.Name] = h
 }

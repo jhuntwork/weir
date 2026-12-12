@@ -39,13 +39,19 @@ call instead. A denial is a redirect, not a wall.
 ### What weir is not
 
 Weir is not a sandbox or a security boundary, and it does not try to be. It
-catches habits, not adversaries. The allowlist gates the command name and, where
-configured, the first argument. It does not inspect other flags, arguments or
-environment variables, so an allowed command can still do more than its name
-suggests (`git diff --output=FILE` writes a file, `rg --pre CMD` runs a program,
-and environment variables such as `GIT_CONFIG_*` or `RIPGREP_CONFIG_PATH` change
-what an allowed command loads). Do not use weir to contain an agent you do not
-trust.
+catches habits, not adversaries. By default weir runs any command except the
+shells, so it decides nothing about what a project may run. With `--run-allow` it
+gates the command name and, where configured, the first argument. It does not
+inspect other flags, arguments or environment variables, so an allowed command
+can still do more than its name suggests (`git diff --output=FILE` writes a file,
+`rg --pre CMD` runs a program, and environment variables such as `GIT_CONFIG_*`
+or `RIPGREP_CONFIG_PATH` change what an allowed command loads). The shell denial
+is a habit-shaper too: `python3 -c 'import os; os.system(...)'`, `env sh` and
+`xargs sh` still reach a shell. Do not use weir to contain an agent you do not
+trust. If the harness decides when to ask the user, it can read weir's tool
+annotations: `run` and `job_start` are marked destructive and open-world, and the
+read tools (`find`, `log_query`, `job_logs`, and the rest) are marked read-only.
+When weir starts it says on stderr which mode it is in.
 
 Weir only shapes behavior when it is the agent's way to run commands. If the
 harness also hands the agent a shell, the agent will use the shell. Remove or
@@ -54,11 +60,20 @@ deny the shell and give the agent weir.
 ## Usage
 
 ```
-weir --run-allow cmd1,cmd2,... [--find-deny /path1,/path2,...] [--timeout 0] [--wait 20] [--max-lines 1000]
+weir [--run-allow cmd1,cmd2,...] [--run-deny cmd1,...] [--find-deny /path1,/path2,...] [--timeout 0] [--wait 20] [--max-lines 1000]
 ```
 
-**--run-allow** (required): comma-separated list of command basenames to
-allow. Commands not in this list are routed to Swamp-first guidance.
+With no flags, any command runs except `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`,
+`mksh`, `csh`, `tcsh` and `fish`. A shell is refused with what each shell habit
+becomes (cwd, env, filters, merge_stderr, stdin).
+
+**--run-deny**: comma-separated command basenames that never run, added to the
+shells. A denied name stays denied even if it is also in `--run-allow`.
+
+**--run-allow** (optional): comma-separated list of command basenames to
+allow, and nothing else runs. Use it when an operator wants a restricted set.
+Listing a shell here allows it. Commands not in this list are routed to
+Swamp-first guidance.
 
 Entries can optionally define allowed subcommands using colon-separated syntax.
 A recommended direct surface for Swamp work is:

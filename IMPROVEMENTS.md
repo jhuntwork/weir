@@ -223,6 +223,16 @@ an interpreter such as `python3` is the other half: weir removes the shell, not
 the ability to write a loop. `sort` and `uniq` stay refused because they are not
 exactly reproducible.
 
+**Update, policy.** The allowlist is no longer required. The default is any
+command except the shells, because the allowlist did nothing for habits beyond
+the shell names and cost operators setup (the head-to-head needed `apply.sh`,
+`ls`, `cat` and the rest listed by hand). `--run-allow` stays for operators who
+want a restricted set, and `--run-deny` adds names. Weir does not become the
+policy boundary: it prints its mode at startup, and marks `run` and `job_start`
+destructive and open-world and its read tools read-only, so a harness that
+decides when to ask can see what it is under. Wrappers and interpreters still
+reach a shell, and the README says so.
+
 **Phase 0a (done).**
 1. Command strings parsed with a POSIX parser; quoting matches `/bin/sh`
    (tested word for word). Shell syntax refused before anything runs.
