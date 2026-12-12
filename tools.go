@@ -350,6 +350,11 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if logInfo != nil && result.Truncated && len(filters) == 0 {
 		s.shapeFromLog(result, logInfo, maxLines, maxBytes)
 	}
+	if result.TimedOut {
+		zero := 0
+		result.Hint = "The command was stopped at its timeout. To run it with no time limit and follow it, start a job, then use job_wait and job_logs:\n" +
+			callText("job_start", suggestion{Command: args.Command, Cwd: args.Cwd, Env: args.Env, Timeout: &zero})
+	}
 
 	// Count output lines for metrics.
 	outputLines := countLines(result.Stdout)
@@ -564,6 +569,9 @@ func formatResult(r *RunResult) string {
 		}
 	}
 	meta = append(meta, r.ViewNotes...)
+	if r.Hint != "" {
+		meta = append(meta, r.Hint)
+	}
 	if r.StderrTruncated {
 		meta = append(meta, "stderr_truncated=true (stderr reached max_stream_bytes)")
 	}

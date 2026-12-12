@@ -23,6 +23,8 @@ type RunResult struct {
 	StderrTruncated bool        `json:"stderr_truncated,omitempty"`
 	Shaped          bool        `json:"-"` // Stdout is a head-and-tail view built from the log
 	ViewNotes       []string    `json:"-"`
+	TimedOut        bool        `json:"-"`
+	Hint            string      `json:"-"` // what to do next, shown after the result
 	Log             *RunLogInfo `json:"-"`
 }
 
@@ -163,8 +165,9 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		if ctx.Err() == context.DeadlineExceeded {
 			return &RunResult{
 				Stdout:          output,
-				Stderr:          fmt.Sprintf("command timed out after %d seconds", timeoutSec),
+				Stderr:          fmt.Sprintf("command timed out after %d seconds and was stopped", timeoutSec),
 				ExitCode:        -1,
+				TimedOut:        true,
 				Filtered:        len(p.Filters) > 0,
 				Truncated:       truncated,
 				StderrTruncated: stderr.truncated,

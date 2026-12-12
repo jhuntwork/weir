@@ -201,7 +201,7 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
 
-func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout int, attribution string) (*Job, error) {
+func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout *int, attribution string) (*Job, error) {
 	parts, ref := splitCommand(command)
 	if ref != nil {
 		return nil, ref
@@ -217,15 +217,23 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	if err != nil {
 		return nil, err
 	}
-	if timeout <= 0 {
-		timeout = m.cfg.TimeoutFor(basename)
+	// A nil timeout inherits the configured default. Zero means no time limit,
+	// which is what a long build or apply needs. A negative value is a mistake.
+	var seconds int
+	switch {
+	case timeout == nil:
+		seconds = m.cfg.TimeoutFor(basename)
+	case *timeout < 0:
+		return nil, errors.New("timeout must be 0 (no time limit) or a positive number of seconds")
+	default:
+		seconds = *timeout
 	}
 	id, err := newJobID()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: timeout, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now}
+	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: seconds, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now}
 	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: newJobLog(m.cfg.Jobs.LogBytes), stderr: newJobLog(m.cfg.Jobs.LogBytes), env: copyEnv(env)}
 	m.mu.Lock()
 	defer m.mu.Unlock()

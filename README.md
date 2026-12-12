@@ -158,7 +158,9 @@ requests are handled in the order they arrive.
 
 Executes an allowed command. Supports per-command environment variables,
 per-request timeout overrides, and output limits. `cwd` sets the working
-directory and defaults to the directory weir was started in.
+directory and defaults to the directory weir was started in. A `run` that reaches
+its timeout is stopped, and the response gives the `job_start` call that runs the
+same command with no time limit.
 
 Output can be post-processed through a chain of filters applied left-to-right:
 
@@ -239,7 +241,12 @@ the allowlist. `path` is required.
 ### jobs
 
 `job_start` launches an inspectable server-lifetime process through the same
-restricted command surface as `run`. Jobs are Weir-owned local process trees;
+restricted command surface as `run`. Use it for anything that may run longer
+than a normal call: a build, a test suite, an apply. It returns a job id at once
+and does not block. A job is stopped after `--timeout` unless `timeout` is given:
+omit it to inherit that default, pass `0` for no time limit, or a number of
+seconds. A negative value is rejected. Jobs run until they finish, are
+cancelled, or the weir session ends. Jobs are Weir-owned local process trees;
 stopping one does not claim that remote or durable effects were rolled back.
 `job_cancel` sends SIGTERM to the job's process group and SIGKILL after a short
 grace period. A descendant that leaves the process group can outlive the job,

@@ -103,8 +103,8 @@ func boundJobLog(value string, maxBytes, maxLines int) (string, bool) {
 }
 
 func (s *Server) registerJobTools() {
-	s.register(Tool{Name: "job_start", Description: "Start an inspectable server-lifetime local job using Weir's existing restricted command surface. Returns an opaque job ID; this is not a detached shell or a remote-work guarantee.", InputSchema: objectSchema(map[string]any{
-		"command": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}, "env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "timeout": map[string]any{"type": "integer", "minimum": 0}, "attribution": map[string]any{"type": "string"},
+	s.register(Tool{Name: "job_start", Description: "Start a local job for a command that may run longer than a normal call, such as a build, a test suite or an apply. It returns a job id immediately instead of blocking. Follow it with job_wait (wait up to a number of seconds) and job_logs (the most recent output); cancel it with job_cancel. By default a job is stopped after weir's default timeout; pass timeout 0 for no limit. Jobs run until they finish or the weir session ends. This is not a detached shell, and cancelling does not undo anything the command already changed elsewhere.", InputSchema: objectSchema(map[string]any{
+		"command": map[string]any{"type": "string", "description": "One plain command with arguments. No pipes, redirects or && (see run)."}, "cwd": map[string]any{"type": "string", "description": "Working directory. Defaults to the directory weir was started in."}, "env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Environment variables for the command."}, "timeout": map[string]any{"type": "integer", "minimum": 0, "description": "Seconds before the job is stopped. Omit to use weir's default. 0 means no limit: use it for long builds and applies."}, "attribution": map[string]any{"type": "string", "description": "Optional label to recognise the job later."},
 	}, "command")}, s.handleJobStart)
 	s.register(Tool{Name: "job_get", Description: "Get one job's observable lifecycle state, outcome, and bounded captured metadata.", InputSchema: objectSchema(map[string]any{"id": map[string]any{"type": "string"}}, "id")}, s.handleJobGet)
 	s.register(Tool{Name: "job_wait", Description: "Wait up to a bounded number of seconds for one job to become terminal, then return its current metadata. A wait timeout never cancels the job.", InputSchema: objectSchema(map[string]any{
@@ -126,7 +126,7 @@ func (s *Server) registerJobTools() {
 type jobStartArgs struct {
 	Command, Cwd, Attribution string
 	Env                       map[string]string
-	Timeout                   int
+	Timeout                   *int // nil: inherit the default, 0: no limit
 }
 
 func decodeJobID(params json.RawMessage) (string, error) {

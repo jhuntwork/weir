@@ -32,7 +32,7 @@ func waitJob(t *testing.T, m *JobManager, id string) *Job {
 
 func TestJobCompletesAndPersistsBoundedLogs(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "printf hello"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "printf hello"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestJobCompletesAndPersistsBoundedLogs(t *testing.T) {
 
 func TestJobWaitReturnsAlreadyTerminalJob(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "exit 0"`, "", nil, 0, "terminal")
+	j, err := m.Start(`sh -c "exit 0"`, "", nil, nil, "terminal")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestJobWaitReturnsAlreadyTerminalJob(t *testing.T) {
 
 func TestJobWaitReturnsSuccessfulCompletion(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "sleep 0.05; printf done"`, "", nil, 0, "success")
+	j, err := m.Start(`sh -c "sleep 0.05; printf done"`, "", nil, nil, "success")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestJobWaitReturnsSuccessfulCompletion(t *testing.T) {
 
 func TestJobWaitReturnsFailedCompletion(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "exit 7"`, "", nil, 0, "failure")
+	j, err := m.Start(`sh -c "exit 7"`, "", nil, nil, "failure")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestJobWaitReturnsFailedCompletion(t *testing.T) {
 
 func TestJobWaitTimeoutDoesNotCancelJob(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "sleep 0.2"`, "", nil, 0, "timeout")
+	j, err := m.Start(`sh -c "sleep 0.2"`, "", nil, nil, "timeout")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestJobWaitTimeoutDoesNotCancelJob(t *testing.T) {
 
 func TestJobWaitCallerCancellationDoesNotCancelJob(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "sleep 0.2"`, "", nil, 0, "caller-cancel")
+	j, err := m.Start(`sh -c "sleep 0.2"`, "", nil, nil, "caller-cancel")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestJobWaitRejectsUnknownIDAndNonPositiveTimeout(t *testing.T) {
 
 func TestJobWaitReturnsRestartLoadedTerminalJob(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "printf persisted"`, "", nil, 0, "restart")
+	j, err := m.Start(`sh -c "printf persisted"`, "", nil, nil, "restart")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +163,7 @@ func TestJobWaitReturnsRestartLoadedTerminalJob(t *testing.T) {
 
 func TestJobWaitSupportsConcurrentWaiters(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "sleep 0.05"`, "", nil, 0, "concurrent")
+	j, err := m.Start(`sh -c "sleep 0.05"`, "", nil, nil, "concurrent")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestJobWaitSupportsConcurrentWaiters(t *testing.T) {
 
 func TestJobCancellationReapsProcessTree(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "sleep 10"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "sleep 10"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,11 +208,11 @@ func TestJobCancellationReapsProcessTree(t *testing.T) {
 
 func TestJobsQueueAtConcurrencyLimit(t *testing.T) {
 	m := testJobs(t, 1)
-	first, err := m.Start(`sh -c "sleep 1"`, "", nil, 0, "test")
+	first, err := m.Start(`sh -c "sleep 1"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := m.Start(`sh -c "printf second"`, "", nil, 0, "test")
+	second, err := m.Start(`sh -c "printf second"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ func hasJSONKey(value any, key string) bool {
 
 func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 	manager := testJobs(t, 1)
-	job, err := manager.Start(`sh -c "printf secret; printf diagnostic >&2"`, "", nil, 0, "metadata")
+	job, err := manager.Start(`sh -c "printf secret; printf diagnostic >&2"`, "", nil, nil, "metadata")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 
 func TestJobLogsApplyExplicitByteAndLineBounds(t *testing.T) {
 	manager := testJobs(t, 1)
-	job, err := manager.Start(`sh -c "printf 123456789; printf abcdefghij >&2"`, "", nil, 0, "logs")
+	job, err := manager.Start(`sh -c "printf 123456789; printf abcdefghij >&2"`, "", nil, nil, "logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +100,7 @@ func TestJobLogsApplyExplicitByteAndLineBounds(t *testing.T) {
 func TestJobListReturnsBoundedPage(t *testing.T) {
 	manager := testJobs(t, 1)
 	for i := 0; i < 2; i++ {
-		job, err := manager.Start(`sh -c "printf job"`, "", nil, 0, "page")
+		job, err := manager.Start(`sh -c "printf job"`, "", nil, nil, "page")
 		if err != nil {
 			t.Fatal(err)
 		}

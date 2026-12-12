@@ -32,7 +32,7 @@ func TestJobCancelReturnsWithDetachedDescendant(t *testing.T) {
 	m := testJobs(t, 1)
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	script := `sh -c "set -m; sleep 30 & echo \$! > ` + pidFile + `; echo ready; wait"`
-	j, err := m.Start(script, "", nil, 0, "test")
+	j, err := m.Start(script, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestJobCancelReturnsWithDetachedDescendant(t *testing.T) {
 // Cancel must give the job a chance to clean up before killing it.
 func TestJobCancelSendsSIGTERMFirst(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "trap 'echo cleaned-up; exit 0' TERM; echo ready; while :; do sleep 0.05; done"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "trap 'echo cleaned-up; exit 0' TERM; echo ready; while :; do sleep 0.05; done"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestJobCancelEscalatesToSIGKILL(t *testing.T) {
 	t.Cleanup(func() { processKillGrace = old })
 
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "trap '' TERM; echo ready; while :; do sleep 0.05; done"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "trap '' TERM; echo ready; while :; do sleep 0.05; done"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestJobFinishesWhenDescendantHoldsPipes(t *testing.T) {
 			}
 		}
 	})
-	j, err := m.Start(`sh -c "sleep 30 & echo \$! > `+pidFile+`; echo done"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "sleep 30 & echo \$! > `+pidFile+`; echo done"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

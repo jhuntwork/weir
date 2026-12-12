@@ -93,7 +93,7 @@ func TestBoundJobLogLeavesShortLogsAlone(t *testing.T) {
 
 func TestJobKeepsTheNewestOutputOfALongRun(t *testing.T) {
 	m := testJobs(t, 1) // in-memory capture limit is 64 bytes
-	j, err := m.Start(`sh -c "seq 1 500"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "seq 1 500"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestJobKeepsTheNewestOutputOfALongRun(t *testing.T) {
 
 func TestJobLogsReturnTheMostRecentOutput(t *testing.T) {
 	s := newLoggedServer(t, nil)
-	j, err := s.jobs.Start(`sh -c "seq 1 5000"`, "", nil, 0, "test")
+	j, err := s.jobs.Start(`sh -c "seq 1 5000"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestJobLogsReturnTheMostRecentOutput(t *testing.T) {
 
 func finishedJob(t *testing.T, s *Server, command string) *Job {
 	t.Helper()
-	j, err := s.jobs.Start(command, "", nil, 0, "test")
+	j, err := s.jobs.Start(command, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +173,7 @@ func TestFailedAndCancelledJobsAreStoredAsFailed(t *testing.T) {
 		t.Fatalf("failed=%v exit=%d, want failed with exit 4", m.Failed, m.ExitCode)
 	}
 
-	running, err := s.jobs.Start(`sh -c "echo started; sleep 30"`, "", nil, 0, "test")
+	running, err := s.jobs.Start(`sh -c "echo started; sleep 30"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestJobWithoutOutputHasNoLog(t *testing.T) {
 
 func TestRunningJobShowsLiveOutputWithoutAStoredLog(t *testing.T) {
 	s := newLoggedServer(t, nil)
-	j, err := s.jobs.Start(`sh -c "echo live-line; sleep 30"`, "", nil, 0, "test")
+	j, err := s.jobs.Start(`sh -c "echo live-line; sleep 30"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestRunningJobShowsLiveOutputWithoutAStoredLog(t *testing.T) {
 
 func TestJobsStillWorkWithoutALogStore(t *testing.T) {
 	m := testJobs(t, 1)
-	j, err := m.Start(`sh -c "echo hi"`, "", nil, 0, "test")
+	j, err := m.Start(`sh -c "echo hi"`, "", nil, nil, "test")
 	if err != nil {
 		t.Fatal(err)
 	}

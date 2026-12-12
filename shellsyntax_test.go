@@ -185,7 +185,7 @@ func TestRunNeverCreatesFilesNamedAfterShellOperators(t *testing.T) {
 func TestJobStartRefusesShellSyntaxToo(t *testing.T) {
 	s := newLoggedServer(t, func(c *Config) { c.Commands["mkdir"] = CommandConfig{} })
 	dir := t.TempDir()
-	if _, err := s.jobs.Start("mkdir -p out && cd out", dir, nil, 0, "test"); err == nil || !strings.Contains(err.Error(), "Not run") {
+	if _, err := s.jobs.Start("mkdir -p out && cd out", dir, nil, nil, "test"); err == nil || !strings.Contains(err.Error(), "Not run") {
 		t.Fatalf("job_start should refuse shell syntax, got %v", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {

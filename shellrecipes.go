@@ -23,6 +23,7 @@ type suggestion struct {
 	Cwd     string            `json:"cwd,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
 	Filters []filterArg       `json:"filters,omitempty"`
+	Timeout *int              `json:"timeout,omitempty"`
 }
 
 func callText(tool string, s suggestion) string {
