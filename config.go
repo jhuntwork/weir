@@ -67,6 +67,25 @@ var shellNames = map[string]bool{
 	"mksh": true, "csh": true, "tcsh": true, "fish": true,
 }
 
+// multiCallBinaries run the program named by their first argument:
+// `busybox sh` is sh. On systems where /bin/sh is busybox, it is the first way
+// around the shell denial an agent finds.
+var multiCallBinaries = map[string]bool{"busybox": true, "toybox": true}
+
+// deniedApplet returns the program a multi-call binary was asked to run, and
+// its arguments, when that program is denied. A denial of sh then holds for
+// `busybox sh` as well.
+func (c *Config) deniedApplet(basename string, args []string) (string, []string, bool) {
+	if !multiCallBinaries[basename] || len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", nil, false
+	}
+	applet := filepath.Base(args[0])
+	if !c.Deny[applet] {
+		return "", nil, false
+	}
+	return applet, append([]string{applet}, args[1:]...), true
+}
+
 // IsAllowed reports whether a command may run. A name that is denied never runs.
 // Otherwise a name on the allowlist runs, and with no allowlist (AllowAny)
 // anything else does too.

@@ -82,6 +82,9 @@ type execSinks struct {
 
 func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, maxLines, maxBytes, maxStreamBytes int, cwd string, sinks execSinks) (*RunResult, error) {
 	basename := filepath.Base(p.Command)
+	if applet, _, denied := cfg.deniedApplet(basename, p.Args); denied {
+		return nil, fmt.Errorf("command %q is denied", applet)
+	}
 	if !cfg.IsAllowed(basename) {
 		return nil, fmt.Errorf("command %q is not in the whitelist", basename)
 	}
@@ -108,7 +111,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	if cwd != "" {
 		cmd.Dir = cwd
 	}
-	configureProcessTree(cmd)
+	reaped := configureProcessTree(cmd)
 
 	env := os.Environ()
 	if cfgEnv := cfg.EnvFor(basename); cfgEnv != nil {
@@ -149,7 +152,11 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		return nil, fmt.Errorf("start: %w", err)
 	}
 	_ = pw.Close() // the child holds the write end now
-	wait := sync.OnceValue(cmd.Wait)
+	wait := sync.OnceValue(func() error {
+		err := cmd.Wait()
+		reaped()
+		return err
+	})
 	go func() {
 		_ = wait()
 		// Anything still holding the pipe after this is not the command. Give the

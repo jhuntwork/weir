@@ -240,6 +240,9 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	}
 
 	basename := filepath.Base(parts[0])
+	if applet, argv, denied := s.config.deniedApplet(basename, parts[1:]); denied {
+		basename, parts = applet, argv // judged, and refused, as the program it runs
+	}
 
 	// Validate the intentionally small direct-command surface.
 	if !s.config.IsAllowed(basename) || !s.config.IsSubcommandAllowed(basename, parts[1:]) {
