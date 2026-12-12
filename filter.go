@@ -168,7 +168,7 @@ func buildStage(input io.Reader, filter Filter) (io.Reader, error) {
 // --- Grep: streaming line-by-line filter ---
 
 func newGrepReader(input io.Reader, pattern string, invert bool) (io.Reader, error) {
-	re, err := regexp.Compile(pattern)
+	re, err := compilePattern(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("invalid pattern: %w", err)
 	}
@@ -545,3 +545,23 @@ func validateJQ(expr string) error {
 	}
 	return nil
 }
+
+// compilePattern compiles a regular expression for a grep filter or a log
+// search. Go uses RE2, which has no lookahead, lookbehind or backreferences.
+// Patterns written for PCRE are a habit, so when one fails for that reason the
+// error says what to do instead.
+func compilePattern(pattern string) (*regexp.Regexp, error) {
+	re, err := regexp.Compile(pattern)
+	if err == nil {
+		return re, nil
+	}
+	msg := err.Error()
+	if strings.Contains(msg, "Perl syntax") || strings.Contains(msg, "invalid named capture") ||
+		(strings.Contains(msg, "invalid escape sequence") && backreference.MatchString(pattern)) {
+		return nil, fmt.Errorf("%w (weir matches with RE2: no lookahead, lookbehind or backreferences. Match the lines you want, or exclude the ones you do not with grep_v)", err)
+	}
+	return nil, err
+}
+
+// backreference matches \1 to \9 written as a backreference.
+var backreference = regexp.MustCompile(`\\[1-9]`)

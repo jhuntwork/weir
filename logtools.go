@@ -422,7 +422,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		return errorResult(fmt.Sprintf("stream %q is not one of both, stdout, stderr", args.Stream))
 	}
 	if args.Grep != "" {
-		if re, err = regexp.Compile(args.Grep); err != nil {
+		if re, err = compilePattern(args.Grep); err != nil {
 			return errorResult("grep: " + err.Error())
 		}
 	} else if ctxN > 0 {
