@@ -219,7 +219,7 @@ limited time, longest for failed commands. If the id is gone, check what state t
 command left before running it again.`,
 		InputSchema: objectSchema(map[string]any{
 			"id":        map[string]any{"type": "string", "description": "Log id from a run response."},
-			"lines":     map[string]any{"type": "string", "description": "Line range such as \"100-200\", \"100-\" or \"100\" (1-based)."},
+			"lines":     map[string]any{"type": "string", "description": "Line range such as \"100-200\", \"100-\" or \"100\" (1-based), or \"-30\" for the last 30 lines."},
 			"grep":      map[string]any{"type": "string", "description": "Regular expression to select matching lines."},
 			"context":   map[string]any{"type": "integer", "description": "Lines of context around each grep match (0-50)."},
 			"stream":    map[string]any{"type": "string", "enum": []string{"both", "stdout", "stderr"}, "description": "Select stdout or stderr only. Default both. Line numbers stay those of the whole log."},
@@ -269,29 +269,38 @@ type logQueryArgs struct {
 	MaxBytes *int        `json:"max_bytes,omitempty"`
 }
 
-// parseLineRange parses "N", "A-B" or "A-". end 0 means to the end of the log.
-func parseLineRange(s string) (start, end int, err error) {
+// parseLineRange parses "N", "A-B", "A-" or "-N" (the last N lines). end 0
+// means to the end of the log. tail is N for the last form and 0 otherwise; the
+// caller turns it into a start once it knows how long the log is.
+func parseLineRange(s string) (start, end, tail int, err error) {
 	s = strings.TrimSpace(s)
 	if s == "" {
-		return 1, 0, nil
+		return 1, 0, 0, nil
 	}
-	bad := fmt.Errorf("lines %q: use \"N\", \"A-B\" or \"A-\" with 1-based line numbers", s)
+	bad := fmt.Errorf("lines %q: use \"N\", \"A-B\", \"A-\" or \"-N\" (the last N lines), with 1-based line numbers", s)
+	if strings.HasPrefix(s, "-") {
+		n, convErr := strconv.Atoi(s[1:])
+		if convErr != nil || n < 1 || strings.HasPrefix(s[1:], "+") {
+			return 0, 0, 0, bad
+		}
+		return 1, 0, n, nil
+	}
 	a, b, hasDash := strings.Cut(s, "-")
 	start, err = strconv.Atoi(a)
 	if err != nil || start < 1 {
-		return 0, 0, bad
+		return 0, 0, 0, bad
 	}
 	switch {
 	case !hasDash:
-		return start, start, nil
+		return start, start, 0, nil
 	case b == "":
-		return start, 0, nil
+		return start, 0, 0, nil
 	}
 	end, err = strconv.Atoi(b)
 	if err != nil || end < start {
-		return 0, 0, bad
+		return 0, 0, 0, bad
 	}
-	return start, end, nil
+	return start, end, 0, nil
 }
 
 type lineSelection struct {
@@ -404,7 +413,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 	if args.ID == "" {
 		return errorResult("id is required")
 	}
-	start, end, err := parseLineRange(args.Lines)
+	start, end, tail, err := parseLineRange(args.Lines)
 	if err != nil {
 		return errorResult(err.Error())
 	}
@@ -453,6 +462,14 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		return errorResult(err.Error())
 	}
 
+	if tail > 0 {
+		// The last N lines: now that the log is in hand, say which numbers those are.
+		total := bytes.Count(raw, []byte("\n"))
+		if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+			total++
+		}
+		start = max(1, total-tail+1)
+	}
 	sel, err := selectLines(raw, start, end, args.Stream, re, ctxN, s.streamCap())
 	if err != nil {
 		return errorResult(err.Error())

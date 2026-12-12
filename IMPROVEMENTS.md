@@ -280,7 +280,7 @@ handle.
   reads the stored log. With stored output off, output stays in memory for the
   life of the process and is not written to disk, which fixes `--log-dir off`
   leaking through job files.
-- **`job_wait` with `include_output: true`** returns the bounded output once the
+- **`job_wait` returns the output** (`include_output` defaults to true; it started opt-in and a model that wrote its own call left it out and spent three calls fetching it) once the
   job is terminal: for an adopted run, the response `run` would have given.
 - **Limits.** At most 16 adopted runs at once; beyond that `run` refuses before
   spawning. Matching running jobs (same command, same directory) are mentioned

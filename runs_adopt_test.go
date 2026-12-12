@@ -248,17 +248,17 @@ func TestStillRunningResponseMentionsAMatchingJob(t *testing.T) {
 	s.jobs.Shutdown()
 }
 
-func TestJobWaitCanReturnTheOutputOfAFinishedRun(t *testing.T) {
+func TestJobWaitReturnsTheOutputOfAFinishedRunByDefault(t *testing.T) {
 	s := adoptServer(t, 150*time.Millisecond)
 	text, _ := slowRun(t, s, "sleep 0.6; echo $((6*7))-the-answer", nil)
 	id := jobIDFromStillRunning(t, text)
-	with, isErr := call(t, s, "job_wait", map[string]any{"id": id, "timeout": 10, "include_output": true})
+	with, isErr := call(t, s, "job_wait", map[string]any{"id": id, "timeout": 10})
 	if isErr || !strings.Contains(with, "42-the-answer") {
-		t.Fatalf("include_output should return what run would have returned: %v %q", isErr, with)
+		t.Fatalf("job_wait should return what run would have returned: %v %q", isErr, with)
 	}
-	without, _ := call(t, s, "job_wait", map[string]any{"id": id, "timeout": 10})
+	without, _ := call(t, s, "job_wait", map[string]any{"id": id, "timeout": 10, "include_output": false})
 	if strings.Contains(without, "42-the-answer") {
-		t.Fatalf("job_wait carries no output unless asked: %q", without)
+		t.Fatalf("include_output false should leave the output out: %q", without)
 	}
 }
 

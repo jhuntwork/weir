@@ -110,7 +110,7 @@ func (s *Server) registerJobTools() {
 	}, "command")}, s.handleJobStart)
 	s.register(Tool{Name: "job_get", Description: "Get one job's observable lifecycle state, outcome, and bounded captured metadata.", InputSchema: objectSchema(map[string]any{"id": map[string]any{"type": "string"}}, "id")}, s.handleJobGet)
 	s.register(Tool{Name: "job_wait", Description: "Wait up to a bounded number of seconds for one job to become terminal, then return its current metadata. A wait timeout never cancels the job.", InputSchema: objectSchema(map[string]any{
-		"id": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Seconds to wait for the job to finish."}, "include_output": map[string]any{"type": "boolean", "description": "When the job has finished, include its bounded output in the response. For a run that was handed over to a job, this is exactly what run would have returned."},
+		"id": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Seconds to wait for the job to finish."}, "include_output": map[string]any{"type": "boolean", "description": "When the job has finished, its bounded output is included in the response (default true; pass false to leave it out). For a run that was handed over to a job, this is exactly what run would have returned."},
 	}, "id", "timeout")}, s.handleJobWait)
 	s.register(Tool{Name: "job_list", Description: "List a bounded page of inspectable local job metadata in newest-first order.", InputSchema: objectSchema(map[string]any{
 		"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobListLimit},
@@ -179,7 +179,7 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 	var p struct {
 		ID            string `json:"id"`
 		Timeout       int    `json:"timeout"`
-		IncludeOutput bool   `json:"include_output"`
+		IncludeOutput *bool  `json:"include_output"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return errorResult("parse params: " + err.Error())
@@ -197,7 +197,9 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 		}
 		return errorResult(err.Error())
 	}
-	if p.IncludeOutput && isTerminal(j.State) {
+	// Waiting for a job and wanting its result are the same intent, so the output
+	// comes with the wait unless the caller says it does not want it.
+	if (p.IncludeOutput == nil || *p.IncludeOutput) && isTerminal(j.State) {
 		return jobText(struct {
 			*jobMetadata
 			Output string `json:"output,omitempty"`

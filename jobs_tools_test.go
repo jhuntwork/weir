@@ -56,7 +56,9 @@ func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 
 	results := []*ToolResult{
 		server.handleJobGet(context.Background(), jobParams(job.ID, "")),
-		server.handleJobWait(context.Background(), jobParams(job.ID, `,"timeout":1`)),
+		// Metadata only: the default now adds a bounded `output` field, covered by
+		// TestJobWaitReturnsTheOutputUnlessToldNot. This checks the lifecycle shape.
+		server.handleJobWait(context.Background(), jobParams(job.ID, `,"timeout":1,"include_output":false`)),
 		server.handleJobList(context.Background(), json.RawMessage(`{"limit":10}`)),
 		server.handleJobCancel(context.Background(), jobParams(job.ID, "")),
 	}
