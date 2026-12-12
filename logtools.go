@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -114,6 +115,31 @@ func (s *Server) shapeFromLog(result *RunResult, info *RunLogInfo, maxLines, max
 }
 
 // logProject names the project a command ran in.
+// resolveCwd is the directory a command given cwd runs in: cwd made absolute
+// against the directory weir was started in, which is also the default. Weir
+// never changes its own directory, so that is the process's working directory.
+// It is what records report, so a call that leaves cwd out and one that names
+// the same directory are seen as the same place.
+func resolveCwd(cwd string) string {
+	if filepath.IsAbs(cwd) {
+		return filepath.Clean(cwd)
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return cwd
+	}
+	return filepath.Join(wd, cwd)
+}
+
+// shownCwd is cwd as a suggested call should carry it: left out when it is the
+// directory weir runs in anyway, so the call stays short.
+func shownCwd(cwd string) string {
+	if cwd == resolveCwd("") {
+		return ""
+	}
+	return cwd
+}
+
 func logProject(cwd string) string {
 	if cwd == "" {
 		if wd, err := os.Getwd(); err == nil {

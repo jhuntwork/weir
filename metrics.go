@@ -19,7 +19,8 @@ type MetricsEvent struct {
 	Executable        string            `json:"executable,omitempty"`
 	Arguments         []string          `json:"arguments,omitempty"`
 	Subcommand        string            `json:"subcommand,omitempty"`
-	Cwd               string            `json:"cwd,omitempty"`
+	Cwd               string            `json:"cwd,omitempty"`           // where the command ran, absolute
+	CwdRequested      string            `json:"cwd_requested,omitempty"` // the cwd the call sent, if any
 	Env               map[string]string `json:"env,omitempty"`
 	RequestedTimeout  *int              `json:"requested_timeout,omitempty"`
 	RequestedMaxLines *int              `json:"requested_max_lines,omitempty"`

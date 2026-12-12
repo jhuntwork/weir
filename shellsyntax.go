@@ -127,6 +127,7 @@ func refusedMetricsEvent(args runArgs, ref *Refusal) MetricsEvent {
 		Tool:            "run",
 		Command:         command,
 		Cwd:             args.Cwd,
+		CwdRequested:    args.CwdRequested,
 		Env:             args.Env,
 		Filters:         args.Filters,
 		RejectionReason: ref.ID,

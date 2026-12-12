@@ -137,6 +137,10 @@ type runArgs struct {
 	MergeStderr bool `json:"merge_stderr,omitempty"`
 	// Stdin is text for the command to read, as a here-document would give it.
 	Stdin string `json:"stdin,omitempty"`
+
+	// CwdRequested is the cwd the call sent, kept for records once Cwd has been
+	// resolved. It is not read from the request.
+	CwdRequested string `json:"-"`
 }
 
 type filterArg struct {
@@ -151,6 +155,7 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 		Executable:        basename,
 		Arguments:         append([]string(nil), parts[1:]...),
 		Cwd:               args.Cwd,
+		CwdRequested:      args.CwdRequested,
 		Env:               args.Env,
 		RequestedTimeout:  args.Timeout,
 		RequestedMaxLines: args.MaxLines,
@@ -207,6 +212,10 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if args.MaxBytes != nil && *args.MaxBytes < 0 {
 		return errorResult("max_bytes must be non-negative")
 	}
+	// From here cwd is where the command runs, absolute, so records and the
+	// duplicate-run check name the real directory even when the call left it out.
+	args.CwdRequested = args.Cwd
+	args.Cwd = resolveCwd(args.Cwd)
 
 	// Read the command string. Shell habits that weir can reproduce exactly become
 	// options; the rest is refused before anything runs, with the call that works.
@@ -230,7 +239,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		// From here the call is the structured one the command string amounted to.
 		// The original text is not kept: it may carry NAME=value secrets.
 		args.Command = quoteArgv(plan.Argv)
-		args.Cwd = joinDir(args.Cwd, plan.Cwd)
+		args.Cwd = resolveCwd(joinDir(args.Cwd, plan.Cwd))
 		args.Env = mergeEnv(args.Env, plan.Env)
 		args.Filters = append(append([]filterArg(nil), plan.Filters...), args.Filters...)
 		args.MergeStderr = args.MergeStderr || plan.MergeStderr
@@ -394,7 +403,7 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	if result.TimedOut {
 		zero := 0
 		result.Hint = "The command was stopped at its timeout. To run it with no time limit and follow it, start a job, then use job_wait and job_logs:\n" +
-			callText("job_start", suggestion{Command: args.Command, Cwd: args.Cwd, Env: args.Env, Timeout: &zero})
+			callText("job_start", suggestion{Command: args.Command, Cwd: shownCwd(args.Cwd), Env: args.Env, Timeout: &zero})
 	}
 
 	// Count output lines for metrics.
