@@ -18,7 +18,15 @@ func TestRunShowsStartAndEndWhenOverBudget(t *testing.T) {
 	s := newShapedServer(t)
 	text, _ := runSh(t, s, "seq 1 3000; echo failed-here >&2; exit 2", nil)
 	id := onlyLog(t, s).ID
-	if !strings.HasPrefix(text, "1\n2\n") {
+	// stdout and stderr come through separate pipes, so the stderr line can be
+	// read before the stdout around it. Look at the start of stdout alone.
+	var stdout []string
+	for _, line := range strings.Split(text, "\n") {
+		if !strings.HasPrefix(line, stderrPrefix) {
+			stdout = append(stdout, line)
+		}
+	}
+	if !strings.HasPrefix(strings.Join(stdout, "\n"), "1\n2\n") {
 		t.Fatalf("the start should be shown: %.80q", text)
 	}
 	if !strings.Contains(text, "[stderr] failed-here") {
