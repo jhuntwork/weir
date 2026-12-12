@@ -98,6 +98,7 @@ func (r refuser) commandWords(st *syntax.Stmt, allowStderrRedirects bool) ([]str
 		if err != nil {
 			return nil, false
 		}
+		v, _ = expandTilde(w, v)
 		argv = append(argv, v)
 	}
 	return argv, true
@@ -240,11 +241,15 @@ func (r refuser) pipelineSuggestion(b *syntax.BinaryCmd) (s suggestion, notes []
 		if !plain {
 			return s, nil, r.src(st), false
 		}
+		argv, count := withoutGrepCount(argv)
 		f, note, mapped := suggestFilter(argv)
 		if !mapped {
-			return s, nil, argv[0], false
+			return s, nil, r.src(st), false
 		}
 		s.Filters = append(s.Filters, f)
+		if count {
+			s.Filters = append(s.Filters, filterArg{Type: "wc", Expr: "lines"})
+		}
 		if note != "" {
 			notes = append(notes, note)
 		}
@@ -261,8 +266,7 @@ func (r refuser) pipe(b *syntax.BinaryCmd) *Refusal {
 		return refusalOf("shell.pipe", append(lines, notes...)...)
 	}
 	stages := append(flattenPipe(b.X), flattenPipe(b.Y)...)
-	lines := []string{head,
-		fmt.Sprintf("Weir has no filter for `%s`. The filters are grep, grep_v, head, tail, sort, uniq, wc and jq.", unmapped)}
+	lines := []string{head, unmappedStage(unmapped)}
 	if _, plain := r.commandWords(stages[0], true); plain {
 		lines = append(lines,
 			"Run the first command on its own. Its whole output is stored, and log_query can search it (grep, lines, filters):",
@@ -302,11 +306,32 @@ func (r refuser) and(b *syntax.BinaryCmd) *Refusal {
 			}
 		}
 	}
+	// A `cd` in the chain is not a call of its own: it becomes the cwd of the
+	// calls after it, and a trailing one is the cwd for whatever comes next.
 	lines := []string{head, "Make one call per command:"}
+	cwd, calls, trailing := "", 0, ""
 	for _, it := range items {
-		lines = append(lines, callText("run", suggestion{Command: r.src(it)}))
+		if argv, plain := r.staticArgv(it); plain && len(argv) == 2 && argv[0] == "cd" && usableDir(argv[1]) {
+			cwd = joinDir(cwd, argv[1])
+			trailing = cwd
+			continue
+		}
+		trailing = ""
+		s, notes, ok := r.suggestionFor(it)
+		if !ok {
+			s, notes = suggestion{Command: r.src(it)}, nil
+		}
+		s.Cwd = joinDir(cwd, s.Cwd)
+		lines = append(lines, callText("run", s))
+		lines = append(lines, notes...)
+		calls++
 	}
-	lines = append(lines, "Make a later call only if the earlier ones succeeded: read each result first. Calls that do not depend on each other can be made at the same time.")
+	if trailing != "" {
+		lines = append(lines, fmt.Sprintf("Weir keeps no shell state, so the last `cd` changes nothing by itself. Pass \"cwd\":%q on the calls that should run there.", trailing))
+	}
+	if calls > 1 {
+		lines = append(lines, "Make a later call only if the earlier ones succeeded: read each result first. Calls that do not depend on each other can be made at the same time.")
+	}
 	return refusalOf("shell.and", lines...)
 }
 
@@ -321,6 +346,42 @@ func (r refuser) or(b *syntax.BinaryCmd) *Refusal {
 		"Run the first command, read its exit_code, and run the fallback only if you need it:",
 		callText("run", suggestion{Command: r.src(b.X)}),
 		callText("run", suggestion{Command: r.src(b.Y)}))
+}
+
+// filterNames are the commands a pipe stage can name that have a filter of the
+// same name, even if not every option of the command does.
+var filterNames = map[string]bool{"grep": true, "egrep": true, "head": true, "tail": true, "sort": true, "uniq": true, "wc": true, "jq": true}
+
+// unmappedStage says why a pipe stage has no filter. When the command has a
+// filter but not with these options, it says so rather than that there is none.
+func unmappedStage(stage string) string {
+	name, _, _ := strings.Cut(stage, " ")
+	const list = "The filters are grep, grep_v, head, tail, sort, uniq, wc and jq; see the run tool's filters for their options."
+	if filterNames[name] {
+		return fmt.Sprintf("`%s` uses options weir's %s filter does not have. %s", stage, strings.TrimPrefix(name, "e"), list)
+	}
+	return fmt.Sprintf("Weir has no filter for `%s`. %s", name, list)
+}
+
+// withoutGrepCount takes -c out of a grep stage. `grep -c P` is a grep filter
+// followed by wc lines, which counts the same lines.
+func withoutGrepCount(argv []string) ([]string, bool) {
+	if len(argv) == 0 || (argv[0] != "grep" && argv[0] != "egrep") {
+		return argv, false
+	}
+	out := []string{argv[0]}
+	count := false
+	for _, a := range argv[1:] {
+		if len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.Contains(a, "c") {
+			count = true
+			a = strings.ReplaceAll(a, "c", "")
+			if a == "-" {
+				continue
+			}
+		}
+		out = append(out, a)
+	}
+	return out, count
 }
 
 // suggestFilter maps one pipe stage to the closest weir filter. It maps only

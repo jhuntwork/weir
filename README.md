@@ -134,6 +134,8 @@ would give:
 | `cmd <<'EOF' ... EOF`, `cmd <<< text` | `stdin` |
 | `cmd \| head`, `tail`, `wc -l` | filters |
 | `cmd \| grep [-i] [-v] [-F] PATTERN` | a `grep` filter, when the pattern means the same in both regex dialects |
+| `cmd \| grep -c PATTERN` | a `grep` filter and a `wc` lines filter |
+| `~`, `~/path`, `~user/path` | the home directory, as a shell expands it |
 
 The exit code of a translated pipeline is the command's own, not the last stage's.
 `sort` and `uniq` are not translated: `sort -n` breaks ties by comparing whole
@@ -144,7 +146,15 @@ to files, `$(...)`, `$VAR`, a pipe into `awk` or `sort`, compound commands) is
 **refused before anything runs**, because passing those to the program as literal
 arguments does real damage (`mkdir -p out && cd out` would create directories
 named `&&` and `cd`). Each refusal names the construct and gives the call that
-works. Nothing is expanded: `~`, unquoted globs and `{a,b}` are passed as written.
+works. A `cd` inside an `&&` chain is given back as the `cwd` of the calls after
+it, never as a call of its own.
+
+Apart from a leading `~`, nothing is expanded, and `{a,b}` is passed as written.
+An unquoted glob (`*`, `?`, `[...]`) that matches files is refused before
+anything runs, because a shell would pass the files and weir would pass the
+pattern: the refusal gives the call with the matching paths written out, or
+points at `find` when there are more than 50. A glob that matches nothing runs,
+since a shell passes it as written too (`--include=*.c`).
 
 ### Denied-operation handoff
 
@@ -496,3 +506,5 @@ allowlist is a sign the architecture is missing that layer.
 ## Protocol
 
 JSON-RPC 2.0 over stdin/stdout, per the [MCP spec](https://modelcontextprotocol.io).
+A request is one line of at most 16 MiB. A longer one is dropped and answered
+with an error, and the session goes on.

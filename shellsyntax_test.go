@@ -78,11 +78,12 @@ func TestSplitCommandMatchesSh(t *testing.T) {
 	}
 }
 
-// Weir has no shell, so `~` and braces stay what the caller wrote. (A shell
-// would expand both; bash and dash even disagree about braces.)
-func TestSplitCommandDoesNotExpandTildeOrBraces(t *testing.T) {
-	argv, ref := splitCommand("rg x ~/src {a,b}")
-	if ref != nil || len(argv) != 4 || argv[2] != "~/src" || argv[3] != "{a,b}" {
+// A leading `~` is the home directory, as in every shell. Braces stay what the
+// caller wrote: bash and dash disagree about them.
+func TestSplitCommandExpandsTildeButNotBraces(t *testing.T) {
+	t.Setenv("HOME", "/home/someone")
+	argv, ref := splitCommand(`rg x ~/src {a,b} '~/q' a~b`)
+	if ref != nil || len(argv) != 6 || argv[2] != "/home/someone/src" || argv[3] != "{a,b}" || argv[4] != "~/q" || argv[5] != "a~b" {
 		t.Fatalf("argv=%q ref=%v", argv, ref)
 	}
 }

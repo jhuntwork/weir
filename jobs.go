@@ -289,6 +289,9 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	parts := plan.Argv
 	cwd = joinDir(cwd, plan.Cwd)
+	if ref := globRefusal(command, cwd); ref != nil {
+		return nil, ref
+	}
 	env = mergeEnv(env, plan.Env)
 	if len(parts) == 0 {
 		return nil, errors.New("empty command")

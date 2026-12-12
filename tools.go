@@ -215,6 +215,10 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		s.metrics.Record(refusedMetricsEvent(args, ref))
 		return errorResult(ref.Message + s.scriptHint(ref))
 	}
+	if ref := globRefusal(args.Command, joinDir(args.Cwd, plan.Cwd)); ref != nil {
+		s.metrics.Record(refusedMetricsEvent(args, ref))
+		return errorResult(ref.Message)
+	}
 	parts := plan.Argv
 	if len(parts) == 0 {
 		return errorResult("empty command")
@@ -369,7 +373,10 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	}
 	result.Log = logInfo
 	if f.plan != nil && len(f.plan.Translated) > 0 {
-		result.Translation = "ran as " + f.plan.equivalentCall() + ". Pass them like that next time. The exit code is the command's own, not the last stage's."
+		result.Translation = "ran as " + f.plan.equivalentCall() + ". Pass them like that next time."
+		if len(f.plan.Filters) > 0 {
+			result.Translation += " The exit code is the command's own, not the last stage's."
+		}
 	}
 	// Output over budget is read from the stored log, so stdout and stderr share
 	// one bounded view in the order they were written. Large stderr alone counts.

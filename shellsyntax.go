@@ -31,7 +31,9 @@ func (r *Refusal) Error() string { return r.Message }
 // damage (`mkdir -p out && cd out` creates directories named "&&" and "cd").
 // Each refusal says what to call instead.
 //
-// Nothing is expanded. `~` and unquoted globs are passed through as written.
+// A leading `~` becomes the home directory, as a shell does. Nothing else is
+// expanded: unquoted globs and {a,b} are passed as written, and a glob that
+// matches files is refused before the command runs (see globRefusal).
 func splitCommand(input string) ([]string, *Refusal) {
 	file, err := syntax.NewParser(syntax.Variant(syntax.LangPOSIX)).Parse(strings.NewReader(input), "")
 	if err != nil {
@@ -89,6 +91,7 @@ func splitCall(r refuser, call *syntax.CallExpr) ([]string, *Refusal) {
 		if err != nil {
 			return nil, &Refusal{ID: "shell.parse", Message: fmt.Sprintf("Not run: the command could not be read: %v", err)}
 		}
+		value, _ = expandTilde(word, value)
 		argv = append(argv, value)
 	}
 	if len(argv) > 0 && argv[0] == "cd" {

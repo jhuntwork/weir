@@ -25,7 +25,17 @@ func translationServer(t *testing.T) *Server {
 // shellOutput is what a real shell prints for the command.
 func shellOutput(t *testing.T, dir, command string) string {
 	t.Helper()
-	cmd := exec.Command("/bin/sh", "-c", command)
+	shell := "/bin/sh"
+	if strings.Contains(command, "<<<") {
+		// A here-string is bash, not POSIX: a /bin/sh such as dash or busybox ash
+		// does not have one, so compare with bash.
+		bash, err := exec.LookPath("bash")
+		if err != nil {
+			t.Skip("here-strings need bash to compare with, and bash is not installed")
+		}
+		shell = bash
+	}
+	cmd := exec.Command(shell, "-c", command)
 	cmd.Dir = dir
 	out, _ := cmd.Output()
 	return strings.TrimRight(string(out), "\n")
@@ -64,6 +74,10 @@ func TestTranslatedCommandsGiveWhatTheShellGives(t *testing.T) {
 		`seq 1 100 | grep 1`, `seq 1 100 | grep -v 1`, `printf 'A\na\nb\n' | grep -i a`,
 		`printf 'a.b\naxb\n' | grep -F a.b`, `printf 'a.b\naxb\n' | grep 'a.b'`, `printf 'foo\nbar\n' | grep '^b'`,
 		`printf 'x1\nx2\ny\n' | grep 'x[12]'`,
+		// grep -c is a grep filter and a count
+		`seq 1 100 | grep -c 1`, `seq 1 5 | grep -c 9`, `seq 1 30 | grep -vc 1`, `printf 'A\na\n' | grep -ic a`,
+		// a leading tilde is the home directory, here and in an assignment
+		`echo ~ ~/x a~b '~' "~/q"`, `P=~/bin sh -c 'echo $P'`,
 		// chains
 		`seq 1 100 | grep 1 | tail -n 3 | head -n 2`, `seq 1 100 | head -n 50 | tail -n 2`,
 		// the common reflex
@@ -140,7 +154,6 @@ func TestFormsThatCannotBeReproducedExactlyAreStillRefused(t *testing.T) {
 		{"a herestring with an expansion", "cat <<< $HOME", "shell.parse"},
 		{"head with a file", "seq 1 5 | head -n 2 file", "shell.pipe"},
 		{"grep with a context flag", "seq 1 5 | grep -C 2 3", "shell.pipe"},
-		{"grep count", "seq 1 5 | grep -c 3", "shell.pipe"},
 		{"grep plain with a regex operator", "seq 1 5 | grep '1\\|2'", "shell.pipe"},
 		{"grep plain with a plus", "seq 1 5 | grep 'a+'", "shell.pipe"},
 		{"grep ere with a perl class", "seq 1 5 | grep -E '\\d+'", "shell.pipe"},
@@ -150,7 +163,6 @@ func TestFormsThatCannotBeReproducedExactlyAreStillRefused(t *testing.T) {
 		{"two commands", "echo a; echo b", "shell.sequence"},
 		{"and between commands", "echo a && echo b", "shell.and"},
 		{"cd twice", "cd a && cd b && ls", "shell.and"},
-		{"cd to home", "cd ~ && ls", "shell.and"},
 		{"cd back", "cd - && ls", "shell.and"},
 		{"cd to a variable", "cd $HOME && ls", "shell.and"},
 		{"unquoted heredoc with an expansion", "cat <<EOF\nhi $HOME\nEOF", "shell.redirect"},
