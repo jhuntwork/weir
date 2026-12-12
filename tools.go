@@ -6,59 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 )
 
 func (s *Server) registerTools() {
-	allowed := make([]string, 0, len(s.config.Commands))
-	for name := range s.config.Commands {
-		allowed = append(allowed, name)
-	}
-	sort.Strings(allowed)
-
-	description := `Execute a whitelisted command with optional environment variables and output filters.
-
-The command's basename must be in the configured allowlist. Filters are applied
-left-to-right on stdout, like a pipeline:
-  grep   — keep lines matching a regex pattern
-  grep_v — exclude lines matching a regex pattern
-  jq     — parse output as JSON and apply a jq expression
-  head   — keep the first n lines
-  tail   — keep the last n lines
-  sort   — sort lines (expr: "" for lexicographic, "reverse", "numeric", or "numeric,reverse")
-  uniq   — deduplicate adjacent lines (expr: "" for plain, "count" for counts)
-  wc     — count lines/words/chars (expr: "lines" (default), "words", or "chars")
-
-Filters can be combined: jq to extract, then grep to narrow, then head to limit.
-
-If a command you need is not in the whitelist, or a filter doesn't behave as
-expected, or you find yourself working around a limitation of this tool, tell
-the user. This tool is under active development and feedback about missing
-commands, unhelpful error messages, or filter behaviors that don't match
-expectations is valuable.
-
-If the work requires a command that isn't whitelisted, the answer is usually
-a swamp extension — not expanding the whitelist. Recurring capability belongs
-in structured, validated tooling rather than raw shell access.
-
-Allowed commands for this session: ` + strings.Join(allowed, ", ")
-	if s.logs != nil {
-		description += `
-
-Every run's full stdout and stderr is stored. When output is larger than the response
-budget, you get the start and the end (failures are usually at the end), the stderr lines
-that fell in between, and an exact log_query call for the omitted lines. Fetch what you need
-with log_query instead of rerunning the command.`
-	}
-	if wait := s.config.Defaults.SoftWait; wait > 0 {
-		description += fmt.Sprintf(`
-
-A command that is still running after %gs keeps running as a job. The response says so and
-gives the job_wait, job_logs and job_cancel calls to follow it. It is not stopped for taking
-long; only a timeout you set stops it.`, wait.Seconds())
-	}
+	description := s.runDescription()
 
 	s.register(Tool{
 		Name:        "run",
@@ -254,7 +207,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	plan, ref := planCommand(args.Command)
 	if ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
-		return errorResult(ref.Message)
+		return errorResult(ref.Message + s.scriptHint(ref))
 	}
 	parts := plan.Argv
 	if len(parts) == 0 {

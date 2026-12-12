@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func denialFor(t *testing.T, commands map[string]CommandConfig, command string) string {
@@ -125,7 +126,7 @@ func initializeResultOf(t *testing.T, s *Server) map[string]any {
 
 // Instructions reach the model on every MCP client, with no project files.
 func TestInitializeCarriesInstructions(t *testing.T) {
-	s := newLoggedServer(t, nil) // logging on
+	s := newLoggedServer(t, func(c *Config) { c.Defaults.SoftWait = 20 * time.Second }) // logging and the handover on
 	instr, _ := initializeResultOf(t, s)["instructions"].(string)
 	if instr == "" {
 		t.Fatal("initialize should carry instructions")
@@ -134,7 +135,7 @@ func TestInitializeCarriesInstructions(t *testing.T) {
 	if len(first) > 160 {
 		t.Errorf("clients use the first line as a summary, so keep it short (%d bytes): %s", len(first), first)
 	}
-	for _, want := range []string{"without a shell", "filters", "log_query", "job_start", "job_wait", "keeps running as a job"} {
+	for _, want := range []string{"no shell", "translated", "filters", "log_query", "job_start", "job_wait", "not killed", "never run one twice"} {
 		if !strings.Contains(instr, want) {
 			t.Errorf("instructions should mention %q:\n%s", want, instr)
 		}
