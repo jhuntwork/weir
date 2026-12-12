@@ -268,7 +268,12 @@ than a normal call: a build, a test suite, an apply. It returns a job id at once
 and does not block. A job is stopped after `--timeout` unless `timeout` is given:
 omit it to inherit that default, pass `0` for no time limit, or a number of
 seconds. A negative value is rejected. Jobs run until they finish, are
-cancelled, or the weir session ends. Jobs are Weir-owned local process trees;
+cancelled, or the weir session ends. Jobs that have not started when weir shuts
+down are cancelled, never started. Several weir processes may share one jobs
+directory: each holds a lock for as long as it runs, a job records which process
+owns it, and a new weir marks a job `interrupted` only when its owner is gone.
+A job file that cannot be read is set aside (`.corrupt`) and weir starts anyway.
+If the jobs directory cannot be used, jobs still run and are not recorded. Jobs are Weir-owned local process trees;
 stopping one does not claim that remote or durable effects were rolled back.
 `job_cancel` sends SIGTERM to the job's process group and SIGKILL after a short
 grace period. A descendant that leaves the process group can outlive the job,

@@ -52,7 +52,8 @@ type Job struct {
 	Stderr         string     `json:"stderr,omitempty"`
 	StdoutCut      bool       `json:"stdout_truncated,omitempty"`
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
-	LogID          string     `json:"log_id,omitempty"` // full output in the log store, set when the job ends
+	LogID          string     `json:"log_id,omitempty"`   // full output in the log store, set when the job ends
+	OwnerID        string     `json:"owner_id,omitempty"` // the weir process that runs the job
 }
 
 type jobRuntime struct {
@@ -117,6 +118,12 @@ type JobManager struct {
 	pending []string
 	running int
 	closed  bool
+
+	// ownerID names this weir process in the job files it writes. lock is held
+	// for the process lifetime, so another weir sharing the directory can tell a
+	// live owner from a dead one.
+	ownerID string
+	lock    *os.File
 }
 
 // UseLogs makes every job store its full output in the log store. Call it
@@ -175,19 +182,28 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read job directory: %w", err)
 	}
+	m.claimOwnership()
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(m.root, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
+		path := filepath.Join(m.root, entry.Name())
+		data, err := os.ReadFile(path)
 		var job Job
-		if err := json.Unmarshal(data, &job); err != nil {
-			return nil, fmt.Errorf("parse job %s: %w", entry.Name(), err)
+		if err == nil {
+			err = json.Unmarshal(data, &job)
+		}
+		if err != nil {
+			// One unreadable file must not stop weir. Set it aside so it is not
+			// parsed, and complained about, at every start.
+			fmt.Fprintf(os.Stderr, "[weir] skipping unreadable job file %s: %v\n", entry.Name(), err)
+			_ = os.Rename(path, path+".corrupt")
+			continue
 		}
 		if job.State == JobQueued || job.State == JobRunning || job.State == JobCancellationRequested {
+			if ownerIsAlive(m.root, job.OwnerID) {
+				continue // another weir owns this job and is still running it
+			}
 			now := time.Now().UTC()
 			job.State = JobInterrupted
 			job.FinishedAt = &now
@@ -197,6 +213,52 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 		m.jobs[job.ID] = &jobRuntime{job: &job, done: closedChannel()}
 	}
 	return m, nil
+}
+
+// claimOwnership marks this process as the owner of the jobs it writes. It is
+// best effort: without it, weir behaves as it did before ownership existed.
+func (m *JobManager) claimOwnership() {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return
+	}
+	id := hex.EncodeToString(b[:])
+	f, err := os.OpenFile(filepath.Join(m.root, ownerLockName(id)), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	if ok, err := tryLockExclusive(f); err != nil || !ok {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return
+	}
+	m.ownerID, m.lock = id, f
+}
+
+func ownerLockName(id string) string { return ".owner-" + id + ".lock" }
+
+// ownerIsAlive reports whether the weir that wrote a job is still running. A job
+// with no owner (written before owners existed), or whose owner's lock is free,
+// belongs to a process that is gone.
+func ownerIsAlive(root, ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	path := filepath.Join(root, ownerLockName(ownerID))
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	free, err := tryLockExclusive(f)
+	if err != nil {
+		return true // cannot tell, so do not rewrite someone else's job
+	}
+	if free {
+		_ = os.Remove(path) // the owner is gone; tidy its lock
+		return false
+	}
+	return true
 }
 
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
@@ -233,7 +295,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: seconds, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now}
+	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: seconds, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now, OwnerID: m.ownerID}
 	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: newJobLog(m.cfg.Jobs.LogBytes), stderr: newJobLog(m.cfg.Jobs.LogBytes), env: copyEnv(env)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -242,14 +304,20 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	m.jobs[id] = r
 	m.pending = append(m.pending, id)
+	// Recording the job is bookkeeping. If it fails the job still runs, and the
+	// caller is told it started: an error here would invite a retry that runs the
+	// command a second time.
 	if err := m.persistLocked(job); err != nil {
-		return nil, err
+		fmt.Fprintf(os.Stderr, "[weir] job %s was not recorded on disk: %v\n", id, err)
 	}
 	m.pumpLocked()
 	return copyJob(job), nil
 }
 
 func (m *JobManager) pumpLocked() {
+	if m.closed {
+		return // shutting down: nothing new starts
+	}
 	for m.running < m.cfg.Jobs.MaxConcurrent && len(m.pending) > 0 {
 		id := m.pending[0]
 		m.pending = m.pending[1:]
@@ -345,6 +413,10 @@ func (m *JobManager) finishLocked(r *jobRuntime, state JobState, exit *int, mess
 	}
 	r.job.Stdout, r.job.StdoutCut = r.stdout.snapshot()
 	r.job.Stderr, r.job.StderrCut = r.stderr.snapshot()
+	// The output now lives in the job record and the log store. Let go of the
+	// capture buffers and the recorder, which would otherwise be kept for the
+	// life of the process.
+	r.stdout, r.stderr, r.runlog, r.cmd = nil, nil, nil, nil
 	_ = m.persistLocked(r.job)
 	m.running--
 	close(r.done)
@@ -505,6 +577,18 @@ func (m *JobManager) Shutdown() {
 			ids = append(ids, id)
 		}
 	}
+	// Jobs that never started are cancelled, not left queued: nothing may start
+	// while weir is going away.
+	now := time.Now().UTC()
+	for _, id := range m.pending {
+		if r := m.jobs[id]; r != nil && r.job.State == JobQueued {
+			r.job.State, r.job.FinishedAt = JobCancelled, &now
+			r.job.TerminalError = "weir shut down before the job started"
+			_ = m.persistLocked(r.job)
+			close(r.done)
+		}
+	}
+	m.pending = nil
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, id := range ids {
@@ -515,6 +599,17 @@ func (m *JobManager) Shutdown() {
 		}()
 	}
 	wg.Wait()
+	m.releaseOwnership()
+}
+
+// releaseOwnership drops the lock that tells other weirs this one is alive.
+func (m *JobManager) releaseOwnership() {
+	if m.lock == nil {
+		return
+	}
+	_ = os.Remove(m.lock.Name())
+	_ = m.lock.Close()
+	m.lock = nil
 }
 
 func (m *JobManager) persistLocked(job *Job) error {

@@ -119,7 +119,14 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 	}
 	jobs, err := NewJobManager(cfg)
 	if err != nil {
-		panic(fmt.Sprintf("weir jobs: %v", err))
+		// Recording jobs on disk is bookkeeping. Without a usable directory, jobs
+		// still run; they just do not survive a restart.
+		fmt.Fprintf(os.Stderr, "[weir] jobs will not be recorded on disk: %v\n", err)
+		cfg.Jobs.Dir = ""
+		jobs, err = NewJobManager(cfg)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("weir jobs: %v", err)) // not reachable without a directory
 	}
 	s.jobs = jobs
 	if cfg.Logs.Root != "" {
