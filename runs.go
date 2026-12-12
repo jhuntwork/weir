@@ -62,6 +62,9 @@ func lastLines(s string, n int) string {
 func (s *Server) stillRunning(h *runHandle, job *Job, wait time.Duration) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Still running as job %s after %gs. Weir did not stop it: it keeps running until it finishes, or until this weir session ends.\n", job.ID, wait.Seconds())
+	if job.Steps > 0 {
+		fmt.Fprintf(&b, "It is a sequence of %d steps, now on step %d: `%s`. The rest run after it, and the sequence stops at the first step that fails. job_wait returns the sequence's result.\n", job.Steps, job.Step, quoteArgv(job.Argv))
+	}
 	b.WriteString("Follow it with:\n")
 	b.WriteString(jobCall("job_wait", map[string]any{"id": job.ID, "timeout": 60, "include_output": true}) + "\n")
 	b.WriteString(jobCall("job_logs", map[string]any{"id": job.ID}) + "\n")

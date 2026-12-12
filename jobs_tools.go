@@ -46,6 +46,8 @@ type jobMetadata struct {
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
 	LogID          string     `json:"log_id,omitempty"`
 	Origin         string     `json:"origin,omitempty"`
+	Step           int        `json:"step,omitempty"`
+	Steps          int        `json:"steps,omitempty"`
 }
 
 func metadataFor(job *Job) *jobMetadata {
@@ -68,6 +70,8 @@ func metadataFor(job *Job) *jobMetadata {
 		ExitCode:       job.ExitCode,
 		TerminalError:  job.TerminalError,
 		StdoutCut:      job.StdoutCut,
+		Step:           job.Step,
+		Steps:          job.Steps,
 		StderrCut:      job.StderrCut,
 		LogID:          job.LogID,
 		Origin:         job.Origin,
