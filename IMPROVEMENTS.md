@@ -681,8 +681,11 @@ What it shows:
   call. Weir hands over at 20 seconds, so the agent makes a second call. That is
   the price of never killing a command and of not depending on a client timeout.
 - **Neither model wrote shell syntax once it saw the tool list.** No pipe or `&&`
-  reached weir in any of the 11 weir sessions, so the translations in this plan
-  were not exercised by these tasks.
+  reached weir in any of the 10 weir sessions that are kept, so the translations
+  in this plan were not exercised by these tasks. In the bash arm 9 of 18
+  commands carried `2>&1` and 9 carried a pipe. In the weir arm, 7 of 14 `run`
+  calls used `merge_stderr` and one used `filters`, taken from the tool
+  description without being told to.
 
 What reading the traces changed, each fixed test-first:
 
