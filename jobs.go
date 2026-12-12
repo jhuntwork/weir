@@ -55,6 +55,8 @@ type Job struct {
 	LogID          string     `json:"log_id,omitempty"`   // full output in the log store, set when the job ends
 	OwnerID        string     `json:"owner_id,omitempty"` // the weir process that runs the job
 	Origin         string     `json:"origin,omitempty"`   // "run" for a run that outlived its soft wait
+	Step           int        `json:"step,omitempty"`     // for a sequence, the step running or last run, from 1
+	Steps          int        `json:"steps,omitempty"`    // for a sequence, how many steps it has
 }
 
 type jobRuntime struct {

@@ -71,8 +71,23 @@ func (s *Server) registerTools() {
 					"type":        "integer",
 					"description": "Maximum output bytes to return after filters. 0 for unlimited. Omit to use the configured default.",
 				},
+				"steps": map[string]any{
+					"type":        "array",
+					"description": "Instead of command: commands to run in order, stopping at the first that fails, as `&&` does. Each is an ordinary run with its own stored output. The response shows the step that failed, or the last one, in full. timeout covers the whole sequence; merge_stderr, max_lines and max_bytes apply to every step.",
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"command":      map[string]any{"type": "string"},
+							"cwd":          map[string]any{"type": "string", "description": "Relative to the call's cwd."},
+							"env":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
+							"stdin":        map[string]any{"type": "string"},
+							"filters":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+							"merge_stderr": map[string]any{"type": "boolean"},
+						},
+						"required": []string{"command"},
+					},
+				},
 			},
-			"required": []string{"command"},
 		},
 	}, s.handleRun)
 
@@ -138,9 +153,28 @@ type runArgs struct {
 	// Stdin is text for the command to read, as a here-document would give it.
 	Stdin string `json:"stdin,omitempty"`
 
+	// Steps run one after another, stopping at the first that fails, as `&&`
+	// does. Each takes command, cwd, env, stdin and filters. With steps there
+	// is no command.
+	Steps []stepArgs `json:"steps,omitempty"`
+
 	// CwdRequested is the cwd the call sent, kept for records once Cwd has been
-	// resolved. It is not read from the request.
-	CwdRequested string `json:"-"`
+	// resolved. The fields after it are weir's own and never read from a request.
+	CwdRequested string   `json:"-"`
+	SequenceID   string   `json:"-"` // the sequence this run is a step of
+	Step         int      `json:"-"` // its place in the sequence, from 1
+	Translated   []string `json:"-"` // habits translated before the step was formed
+}
+
+// stepArgs is one step of a sequence.
+type stepArgs struct {
+	Command string            `json:"command"`
+	Cwd     string            `json:"cwd,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
+	Stdin   string            `json:"stdin,omitempty"`
+	Filters []filterArg       `json:"filters,omitempty"`
+	// MergeStderr is shown after the other options, so a step reads naturally.
+	MergeStderr bool `json:"merge_stderr,omitempty"`
 }
 
 type filterArg struct {
@@ -161,6 +195,8 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 		RequestedMaxLines: args.MaxLines,
 		RequestedMaxBytes: args.MaxBytes,
 		Filters:           args.Filters,
+		SequenceID:        args.SequenceID,
+		Step:              args.Step,
 	}
 	if len(parts) > 1 && !strings.HasPrefix(parts[1], "-") {
 		event.Subcommand = parts[1]
@@ -199,8 +235,11 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if err := json.Unmarshal(params, &args); err != nil {
 		return errorResult("parse params: " + err.Error())
 	}
-	if args.Command == "" {
+	if args.Command == "" && len(args.Steps) == 0 {
 		return errorResult("command is required")
+	}
+	if args.Command != "" && len(args.Steps) > 0 {
+		return errorResult("give either command or steps, not both. Nothing was run.")
 	}
 
 	if args.Timeout != nil && *args.Timeout < 0 {
@@ -217,24 +256,68 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	args.CwdRequested = args.Cwd
 	args.Cwd = resolveCwd(args.Cwd)
 
+	if len(args.Steps) > 0 {
+		return s.handleSteps(ctx, args)
+	}
+	if chain, ok := andChain(args.Command); ok {
+		return s.handleChain(ctx, args, chain)
+	}
+
+	p, fail := s.prepareRun(args)
+	if fail != nil {
+		return fail
+	}
+
+	// Register the run before its process starts, so it can be found while it is
+	// running, and let the job manager own it. The command does not belong to
+	// this request: if it outlives the soft wait it carries on as a job.
+	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: p.parts, Cwd: p.args.Cwd, EnvNames: envNames(p.args.Env), TimeoutSec: p.timeoutSec})
+	if err != nil {
+		return errorResult(err.Error())
+	}
+	go func() {
+		o := s.execPrepared(execCtx, p, handle, false)
+		handle.finish(o.response, o.result, o.err, o.logInfo)
+	}()
+	return s.awaitRun(ctx, handle)
+}
+
+// preparedRun is a run that has passed every check and is ready to start.
+type preparedRun struct {
+	args       runArgs
+	plan       *Plan
+	parts      []string
+	basename   string
+	parsed     *Parsed
+	filters    []Filter
+	timeoutSec int
+	maxLines   int
+	maxBytes   int
+}
+
+// prepareRun reads a run's command and checks everything that can be checked
+// before it starts: shell syntax, globs, the allowlist and the filters. A run
+// that fails a check is recorded in telemetry, and the answer says why and what
+// to call instead. args.Cwd must already be resolved.
+func (s *Server) prepareRun(args runArgs) (*preparedRun, *ToolResult) {
 	// Read the command string. Shell habits that weir can reproduce exactly become
 	// options; the rest is refused before anything runs, with the call that works.
 	plan, ref := planCommand(args.Command)
 	if ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
-		return errorResult(ref.Message + s.scriptHint(ref))
+		return nil, errorResult(ref.Message + s.scriptHint(ref))
 	}
 	if ref := globRefusal(args.Command, joinDir(args.Cwd, plan.Cwd)); ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
-		return errorResult(ref.Message)
+		return nil, errorResult(ref.Message)
 	}
 	parts := plan.Argv
 	if len(parts) == 0 {
-		return errorResult("empty command")
+		return nil, errorResult("empty command")
 	}
 	if len(plan.Translated) > 0 {
 		if plan.Stdin != "" && args.Stdin != "" {
-			return errorResult("the command has a here-document and the call also has stdin: give the input once. Nothing was run.")
+			return nil, errorResult("the command has a here-document and the call also has stdin: give the input once. Nothing was run.")
 		}
 		// From here the call is the structured one the command string amounted to.
 		// The original text is not kept: it may carry NAME=value secrets.
@@ -259,7 +342,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		event.Allowed = false
 		event.RejectionReason = runRejectionReason(s.config, basename, parts[1:])
 		s.metrics.Record(event)
-		return deniedRunResult(s.config, basename, parts, event.RejectionReason)
+		return nil, deniedRunResult(s.config, basename, parts, event.RejectionReason)
 	}
 
 	// Convert filter args to internal Filter type.
@@ -271,7 +354,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 			event.Allowed = true
 			event.RejectionReason = "invalid_filter"
 			s.metrics.Record(event)
-			return errorResult(err.Error())
+			return nil, errorResult(err.Error())
 		}
 		filters = append(filters, Filter{Type: ft, Arg: f.Expr})
 	}
@@ -283,7 +366,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		event.Allowed = true
 		event.RejectionReason = "invalid_filter"
 		s.metrics.Record(event)
-		return errorResult(err.Error() + "\nNothing was run.")
+		return nil, errorResult(err.Error() + "\nNothing was run.")
 	}
 
 	// Build Parsed struct for Execute.
@@ -321,34 +404,46 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if args.MaxBytes != nil {
 		maxBytes = *args.MaxBytes
 	}
+	return &preparedRun{
+		args: args, plan: plan, parts: parts, basename: basename, parsed: parsed, filters: filters,
+		timeoutSec: timeoutSec, maxLines: maxLines, maxBytes: maxBytes,
+	}, nil
+}
 
-	// Register the run before its process starts, so it can be found while it is
-	// running, and let the job manager own it. The command does not belong to
-	// this request: if it outlives the soft wait it carries on as a job.
-	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: parts, Cwd: args.Cwd, EnvNames: envNames(args.Env), TimeoutSec: timeoutSec})
-	if err != nil {
-		return errorResult(err.Error())
-	}
+// runOutcome is how one prepared run ended.
+type runOutcome struct {
+	p        *preparedRun
+	result   *RunResult
+	err      error
+	response *ToolResult
+	logInfo  *RunLogInfo
+}
 
+// failed reports whether the run ended in a way that stops a sequence.
+func (o runOutcome) failed() bool {
+	return o.err != nil || o.result == nil || o.result.ExitCode != 0 || o.result.TimedOut
+}
+
+// execPrepared runs a prepared command to the end under ctx, stores its log,
+// records it and builds its response. Its output also feeds the handle's live
+// tail.
+func (s *Server) execPrepared(ctx context.Context, p *preparedRun, handle *runHandle, inSequence bool) runOutcome {
 	var rl *runLog
 	var sinks execSinks
 	if s.logs != nil {
-		if rl = newRunLog(s.logs, logProject(args.Cwd), args.Command); rl != nil {
+		if rl = newRunLog(s.logs, logProject(p.args.Cwd), p.args.Command); rl != nil {
 			sinks = rl.sinks()
 		}
 	}
 	sinks = mergeSinks(sinks, handle.sinks())
-
-	go func() {
-		start := time.Now()
-		result, execErr := executeWithSinks(execCtx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
-		response, logInfo := s.finishRun(finishedRun{
-			args: args, basename: basename, parts: parts, filters: filters, log: rl, plan: plan,
-			result: result, err: execErr, duration: time.Since(start), maxLines: maxLines, maxBytes: maxBytes,
-		})
-		handle.finish(response, result, execErr, logInfo)
-	}()
-	return s.awaitRun(ctx, handle)
+	start := time.Now()
+	result, execErr := executeWithSinks(ctx, s.config, p.parsed, p.timeoutSec, p.maxLines, p.maxBytes, s.config.Defaults.MaxStreamBytes, p.args.Cwd, sinks)
+	response, logInfo := s.finishRun(finishedRun{
+		args: p.args, basename: p.basename, parts: p.parts, filters: p.filters, log: rl, plan: p.plan,
+		result: result, err: execErr, duration: time.Since(start), maxLines: p.maxLines, maxBytes: p.maxBytes,
+		inSequence: inSequence,
+	})
+	return runOutcome{p: p, result: result, err: execErr, response: response, logInfo: logInfo}
 }
 
 // finishedRun is everything known when a command has ended.
@@ -364,6 +459,9 @@ type finishedRun struct {
 	duration time.Duration
 	maxLines int
 	maxBytes int
+	// inSequence is a step of a sequence: the sequence reports the translation
+	// once for all its steps, so the step does not.
+	inSequence bool
 }
 
 // finishRun turns how a command ended into the response run returns: it stores
@@ -384,7 +482,7 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 		return errorResult(err.Error() + logInfo.errorSuffix()), logInfo
 	}
 	result.Log = logInfo
-	if f.plan != nil && len(f.plan.Translated) > 0 {
+	if f.plan != nil && len(f.plan.Translated) > 0 && !f.inSequence {
 		result.Translation = "ran as " + f.plan.equivalentCall() + ". Pass them like that next time."
 		if len(f.plan.Filters) > 0 {
 			result.Translation += " The exit code is the command's own, not the last stage's."
@@ -416,6 +514,7 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	if f.plan != nil {
 		event.Translated = f.plan.Translated
 	}
+	event.Translated = append(append([]string(nil), args.Translated...), event.Translated...)
 	event.DurationMs = durationMs
 	event.OutputLinesPre = outputLines
 	event.OutputLinesPost = outputLines // same if no filters changed line count at this level

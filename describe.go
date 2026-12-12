@@ -62,7 +62,7 @@ func (s *Server) instructions() string {
 	if wait := s.config.Defaults.SoftWait; wait > 0 {
 		lines = append(lines, fmt.Sprintf("- A command still going after about %g seconds is not killed: it carries on as a job, and the response gives the calls to follow it (job_wait, job_logs, job_cancel).", wait.Seconds()))
 	}
-	shell := "- There is no shell. `cd x &&`, `NAME=v cmd`, `2>&1`, `| head/tail/grep/wc -l` and `<<EOF` are translated for you. For anything else use filters, cwd and env"
+	shell := "- There is no shell. `a && b` (run as steps that stop at the first failure), `cd x &&`, `NAME=v cmd`, `2>&1`, `| head/tail/grep/wc -l` and `<<EOF` are translated for you. For anything else use filters, cwd and env"
 	if interp := scriptInterpreter(s.config); interp != "" {
 		shell += fmt.Sprintf(", or a script: run {\"command\":%q,\"stdin\":\"...\"}.", interp)
 	} else {

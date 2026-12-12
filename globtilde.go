@@ -72,9 +72,9 @@ type globWord struct {
 }
 
 // unquotedGlobs finds the words with an unquoted `*`, `?` or `[...]`.
-func unquotedGlobs(file *syntax.File, input string) []globWord {
+func unquotedGlobs(node syntax.Node, input string) []globWord {
 	var out []globWord
-	syntax.Walk(file, func(n syntax.Node) bool {
+	syntax.Walk(node, func(n syntax.Node) bool {
 		call, ok := n.(*syntax.CallExpr)
 		if !ok {
 			return true
@@ -205,6 +205,12 @@ func globRefusal(input, dir string) *Refusal {
 	if file == nil {
 		return nil
 	}
+	return globRefusalIn(file, input, dir)
+}
+
+// globRefusalIn is globRefusal for one part of a parsed command string, such
+// as one command of an `&&` chain, which runs in its own directory.
+func globRefusalIn(node syntax.Node, input, dir string) *Refusal {
 	if dir == "" || !filepath.IsAbs(dir) {
 		wd, err := os.Getwd()
 		if err != nil {
@@ -217,7 +223,7 @@ func globRefusal(input, dir string) *Refusal {
 		matches []string
 	}
 	var hits []hit
-	for _, g := range unquotedGlobs(file, input) {
+	for _, g := range unquotedGlobs(node, input) {
 		if m := globMatches(g.pattern, dir); len(m) > 0 {
 			hits = append(hits, hit{g, m})
 		}

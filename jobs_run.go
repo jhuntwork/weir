@@ -83,6 +83,19 @@ func mergeSinks(a, b execSinks) execSinks {
 	return execSinks{Stdout: join(a.Stdout, b.Stdout), Stderr: join(a.Stderr, b.Stderr), Durable: a.Durable || b.Durable}
 }
 
+// setRunStep records which step of a sequence a run has reached, so job_list
+// and job_get show the command running now.
+func (m *JobManager) setRunStep(h *runHandle, step, steps int, p *preparedRun) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j := h.r.job
+	j.Step, j.Steps = step, steps
+	j.Command, j.Argv, j.Cwd, j.Env = p.basename, append([]string(nil), p.parts...), p.args.Cwd, envNames(p.args.Env)
+	if h.r.adopted {
+		_ = m.persistLocked(j)
+	}
+}
+
 // cancel stops the command, as a client that gave up on the call would.
 func (h *runHandle) cancel() { h.r.cancel() }
 
