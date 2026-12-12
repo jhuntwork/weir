@@ -10,7 +10,8 @@ import (
 func TestDeniedRunGuidesAgentToSwamp(t *testing.T) {
 	cfg := &Config{
 		Commands: map[string]CommandConfig{
-			"git": {Subcommands: []string{"status", "log", "diff"}},
+			"git":   {Subcommands: []string{"status", "log", "diff"}},
+			"swamp": {},
 		},
 	}
 	server := NewServer(cfg, version, nil)

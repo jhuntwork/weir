@@ -211,7 +211,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	basename := filepath.Base(parts[0])
 	if !m.cfg.IsAllowed(basename) || !m.cfg.IsSubcommandAllowed(basename, parts[1:]) {
-		return nil, errors.New("job command is not permitted by Weir's restricted command surface")
+		return nil, errors.New(deniedMessage(m.cfg, basename, parts, runRejectionReason(m.cfg, basename, parts[1:])))
 	}
 	path, err := m.cfg.Resolve(basename)
 	if err != nil {

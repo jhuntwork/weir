@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -208,31 +207,7 @@ func runRejectionReason(cfg *Config, basename string, args []string) string {
 }
 
 func deniedRunResult(cfg *Config, basename string, parts []string, reason string) *ToolResult {
-	intent := basename
-	if len(parts) > 1 && !strings.HasPrefix(parts[1], "-") {
-		intent += " " + parts[1]
-	}
-
-	var detail string
-	switch reason {
-	case "subcommand_must_be_first":
-		detail = "Restricted commands must use the canonical form `command subcommand [args...]`; flags before the subcommand are unsupported."
-	case "missing_subcommand":
-		detail = "This command requires an explicit allowed subcommand."
-	case "subcommand_not_allowed":
-		detail = fmt.Sprintf("Allowed direct subcommands for %q: %s.", basename, strings.Join(cfg.Commands[basename].Subcommands, ", "))
-	default:
-		detail = fmt.Sprintf("Command %q is not in Weir's direct allowlist.", basename)
-	}
-
-	return errorResult(fmt.Sprintf(
-		"The requested operation %q is not available through Weir's intentionally small direct surface. %s\n\n"+
-			"Search Swamp model extensions by service (not operation):\n  swamp extension search %s --content-type models --json\n\n"+
-			"Prefer @swamp/* candidates, but inspect each candidate's types and methods before pulling:\n  swamp extension info <package> --json\n\n"+
-			"Pull only a candidate that exposes the needed type and method. If none does, check installed types:\n  swamp model type search %s --json\n\n"+
-			"If no candidate or installed type covers the operation, extend the closest model type; create a new Swamp model extension only when no type fits.",
-		intent, detail, strconv.Quote(basename), strconv.Quote(basename),
-	))
+	return errorResult(deniedMessage(cfg, basename, parts, reason))
 }
 
 func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolResult {

@@ -107,8 +107,17 @@ operation in its telemetry and directs the agent to:
 4. Extend the closest fitting model type. Create a new Swamp model extension
    only when no type covers the operation.
 
-This text assumes `swamp` is available. It is shown whether or not `swamp` is in
-the allowlist.
+The Swamp steps are shown only when `swamp` is allowed, and only for the swamp
+subcommands that are allowed (`swamp extension` for the search, `swamp model` for
+the type check). Otherwise a denial lists what is allowed here and suggests the
+weir way to do what the command was usually used for: `find` for `ls`, a grep
+filter or `rg` for `grep`, filters for `head`/`tail`/`sort`/`uniq`/`wc`,
+`job_wait` for `sleep`. `job_start` gives the same guidance.
+
+Weir also sends short usage instructions in the MCP `initialize` response, which
+clients can show to the model without any project file. They cover the no-shell
+rule, `filters`, `log_query` (when stored output is on), `job_start`, and
+searching from the project directory.
 
 ### Flags
 

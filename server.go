@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -55,6 +56,24 @@ type initializeResult struct {
 	ProtocolVersion string     `json:"protocolVersion"`
 	Capabilities    any        `json:"capabilities"`
 	ServerInfo      serverInfo `json:"serverInfo"`
+	Instructions    string     `json:"instructions,omitempty"`
+}
+
+// instructions is what every MCP client can show a model about this server,
+// with no project files. The first line is used as a summary, so it stands
+// alone. It mentions only what exists in this setup.
+func (s *Server) instructions() string {
+	lines := []string{
+		"Weir runs commands without a shell, and tells you exactly what to call when something needs a different form.",
+		`- run {"command":"...","cwd":"...","filters":[...]} runs one plain command. There are no pipes, &&, ; or redirects: use filters (grep, grep_v, head, tail, sort, uniq, wc, jq), cwd and env instead.`,
+	}
+	if s.logs != nil {
+		lines = append(lines, "- Every run's full output is stored. When a response says output was left out, read the part you need with log_query (lines, grep, context, filters). Do not run the command again to see more.")
+	}
+	lines = append(lines,
+		"- For anything that may take more than a minute, use job_start (timeout 0 for no limit), then job_wait and job_logs.",
+		"- Search from the project directory with find or rg, not from / or your home directory.")
+	return strings.Join(lines, "\n")
 }
 
 // Tool is the public description sent to clients via tools/list.
@@ -208,6 +227,7 @@ func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
 			ProtocolVersion: "2024-11-05",
 			Capabilities:    map[string]any{"tools": map[string]any{}},
 			ServerInfo:      serverInfo{Name: "weir", Version: s.version},
+			Instructions:    s.instructions(),
 		})
 	case "notifications/initialized":
 		// No response required.
