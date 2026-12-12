@@ -7,7 +7,23 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
+	"time"
 )
+
+// asyncTools are the tools that can block for a long time. They run in their
+// own goroutines so a later request, such as job_cancel, is still served.
+// Every other request is handled inline, in arrival order, so a client may
+// pipeline dependent calls such as job_start then job_get.
+var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true, "log_query": true}
+
+// maxInFlight bounds concurrently running async requests. When it is reached
+// the reader waits, which applies backpressure to the client.
+const maxInFlight = 16
+
+// shutdownDrain is how long in-flight requests may keep running after stdin
+// closes before they are cancelled.
+var shutdownDrain = 10 * time.Second
 
 // JSON-RPC 2.0 over stdio, per MCP spec.
 
@@ -39,13 +55,42 @@ type initializeResult struct {
 	ProtocolVersion string     `json:"protocolVersion"`
 	Capabilities    any        `json:"capabilities"`
 	ServerInfo      serverInfo `json:"serverInfo"`
+	Instructions    string     `json:"instructions,omitempty"`
 }
 
 // Tool is the public description sent to clients via tools/list.
 type Tool struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	InputSchema any    `json:"inputSchema"`
+	Name        string           `json:"name"`
+	Description string           `json:"description"`
+	InputSchema any              `json:"inputSchema"`
+	Annotations *ToolAnnotations `json:"annotations,omitempty"`
+}
+
+// ToolAnnotations are the MCP hints a client uses to decide when to ask before
+// calling a tool. They have to be true: weir may run any command, so run is not
+// read-only, and a harness should be able to see that.
+type ToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint *bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  *bool `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool `json:"openWorldHint,omitempty"`
+}
+
+func ptr(b bool) *bool { return &b }
+
+// annotationsFor is what each tool does to the world. run and job_start run
+// arbitrary programs, so they are destructive and open-world. The read tools only
+// read weir's own state or the file tree.
+func annotationsFor(name string) *ToolAnnotations {
+	switch name {
+	case "run", "job_start":
+		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), OpenWorldHint: ptr(true)}
+	case "job_cancel", "job_cleanup":
+		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
+	case "find", "job_get", "job_wait", "job_list", "job_logs", "log_query", "log_list":
+		return &ToolAnnotations{ReadOnlyHint: ptr(true), DestructiveHint: ptr(false), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
+	}
+	return nil
 }
 
 // ToolResult is what MCP clients expect from tools/call.
@@ -71,6 +116,8 @@ type Server struct {
 	handlers map[string]toolHandler
 	metrics  *MetricsCollector
 	jobs     *JobManager
+	logs     *LogStore  // nil when logging is disabled
+	writeMu  sync.Mutex // serializes responses written by concurrent handlers
 }
 
 func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
@@ -82,23 +129,53 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 	}
 	jobs, err := NewJobManager(cfg)
 	if err != nil {
-		panic(fmt.Sprintf("weir jobs: %v", err))
+		// Recording jobs on disk is bookkeeping. Without a usable directory, jobs
+		// still run; they just do not survive a restart.
+		fmt.Fprintf(os.Stderr, "[weir] jobs will not be recorded on disk: %v\n", err)
+		cfg.Jobs.Dir = ""
+		jobs, err = NewJobManager(cfg)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("weir jobs: %v", err)) // not reachable without a directory
 	}
 	s.jobs = jobs
+	if cfg.Logs.Root != "" {
+		logs, err := NewLogStore(cfg.Logs, defaultLogEnv())
+		if err != nil {
+			// Logging is an aid, not a requirement: run without it.
+			fmt.Fprintf(os.Stderr, "[weir] log store disabled: %v\n", err)
+		} else {
+			s.logs = logs
+			s.jobs.UseLogs(logs)
+		}
+	}
 	s.registerTools()
 	s.registerJobTools()
+	s.registerLogTools()
 	return s
 }
 
 // Serve runs the JSON-RPC loop on stdin/stdout.
 func (s *Server) Serve(ctx context.Context) error {
+	return s.serve(ctx, os.Stdin, os.Stdout)
+}
+
+func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	defer s.jobs.Shutdown()
-	scanner := bufio.NewScanner(os.Stdin)
+	scanner := bufio.NewScanner(in)
 	const maxLineSize = 1 * 1024 * 1024
 	buf := make([]byte, 0, 64*1024)
 	scanner.Buffer(buf, maxLineSize)
 
-	enc := json.NewEncoder(os.Stdout)
+	enc := json.NewEncoder(out)
+
+	reqCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go s.housekeeping(reqCtx)
+	var inFlight sync.WaitGroup
+	slots := make(chan struct{}, maxInFlight)
+	cancelSlots := make(chan struct{}, maxCancelsInFlight)
+	pending := newInflight()
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -112,12 +189,79 @@ func (s *Server) Serve(ctx context.Context) error {
 			continue
 		}
 
-		s.handle(ctx, enc, &req)
+		if req.Method == "notifications/cancelled" {
+			pending.cancelFromNotification(req.Params)
+			continue
+		}
+
+		if tool, async := s.asyncTool(&req); async {
+			// The reader never waits for a slot: a full house is answered at
+			// once, so a cancel, a quick request, or end of input is never stuck
+			// behind a long wait.
+			sem := slots
+			if tool == "job_cancel" {
+				sem = cancelSlots
+			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				s.writeResult(enc, req.ID, errorResult(busyMessage))
+				continue
+			}
+			reqCtx, cancelReq := context.WithCancel(reqCtx)
+			gate := &cancelGate{inner: out}
+			key := requestKey(req.ID)
+			pending.add(key, flight{cancel: cancelReq, gate: gate})
+			inFlight.Add(1)
+			go func() {
+				defer inFlight.Done()
+				defer func() { <-sem }()
+				defer pending.remove(key)
+				defer cancelReq()
+				s.handle(reqCtx, json.NewEncoder(gate), &req)
+			}()
+			continue
+		}
+		s.handle(reqCtx, enc, &req)
 	}
-	if err := scanner.Err(); err != nil && err != io.EOF {
-		return fmt.Errorf("scan: %w", err)
+	scanErr := scanner.Err()
+
+	// Stdin is closed. Let in-flight requests answer, then cancel stragglers
+	// such as a long job_wait so shutdown is prompt.
+	drained := make(chan struct{})
+	go func() {
+		inFlight.Wait()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+	case <-time.After(shutdownDrain):
+		cancel()
+		<-drained
+	}
+
+	if scanErr != nil && scanErr != io.EOF {
+		return fmt.Errorf("scan: %w", scanErr)
 	}
 	return nil
+}
+
+// busyMessage is the answer to a request that arrives when every slot is taken.
+var busyMessage = fmt.Sprintf("Weir is busy: %d requests are already running, so this one was not started. Nothing was run. Wait for one of them to return (a job_wait or a run finishing), or stop a job with job_cancel, then send it again.", maxInFlight)
+
+// asyncTool reports whether a request is a tools/call for a tool that may block,
+// and which tool it is.
+func (s *Server) asyncTool(req *request) (string, bool) {
+	if req.Method != "tools/call" {
+		return "", false
+	}
+	var p struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(req.Params, &p); err != nil {
+		return "", false
+	}
+	return p.Name, asyncTools[p.Name]
 }
 
 func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
@@ -127,6 +271,7 @@ func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
 			ProtocolVersion: "2024-11-05",
 			Capabilities:    map[string]any{"tools": map[string]any{}},
 			ServerInfo:      serverInfo{Name: "weir", Version: s.version},
+			Instructions:    s.instructions(),
 		})
 	case "notifications/initialized":
 		// No response required.
@@ -192,12 +337,17 @@ func boundedResponseBytes(resp response) []byte {
 }
 
 func (s *Server) writeResponse(enc *json.Encoder, resp response) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 	if err := enc.Encode(json.RawMessage(boundedResponseBytes(resp))); err != nil {
 		fmt.Fprintln(os.Stderr, "weir: write response:", err)
 	}
 }
 
 func (s *Server) register(t Tool, h toolHandler) {
+	if t.Annotations == nil {
+		t.Annotations = annotationsFor(t.Name)
+	}
 	s.tools = append(s.tools, t)
 	s.handlers[t.Name] = h
 }

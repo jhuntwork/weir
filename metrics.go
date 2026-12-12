@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ type MetricsEvent struct {
 	RequestedMaxLines *int              `json:"requested_max_lines,omitempty"`
 	RequestedMaxBytes *int              `json:"requested_max_bytes,omitempty"`
 	RejectionReason   string            `json:"rejection_reason,omitempty"`
+	Translated        []string          `json:"translated,omitempty"` // shell habits turned into options
 	Allowed           bool              `json:"allowed"`
 	Filters           []filterArg       `json:"filters,omitempty"`
 	ExitCode          *int              `json:"exit_code,omitempty"`
@@ -54,15 +56,52 @@ func NewMetricsCollector(dir string, retention time.Duration) (*MetricsCollector
 	if dir == "" {
 		return nil, nil // metrics disabled
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	_, statErr := os.Stat(dir)
+	created := os.IsNotExist(statErr)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("metrics dir: %w", err)
 	}
 	mc := &MetricsCollector{
 		dir:       dir,
 		retention: retention,
 	}
+	mc.tighten(created)
 	mc.gc()
 	return mc, nil
+}
+
+var metricsFileName = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}\.jsonl$`)
+
+// tighten makes what weir wrote private. Files from an older weir were created
+// world-readable, and creating new ones privately does not fix those. A
+// directory weir did not create is left alone: it may be one the user shares
+// for other things, and only weir's own dated files in it are touched.
+func (mc *MetricsCollector) tighten(createdDir bool) {
+	if createdDir {
+		_ = os.Chmod(mc.dir, 0o700)
+	}
+	entries, err := os.ReadDir(mc.dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() && metricsFileName.MatchString(e.Name()) {
+			_ = os.Chmod(filepath.Join(mc.dir, e.Name()), 0o600)
+		}
+	}
+}
+
+// redactEnv keeps the names of the environment variables a caller set and drops
+// the values, which are often credentials. It returns a new map.
+func redactEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return env
+	}
+	out := make(map[string]string, len(env))
+	for name := range env {
+		out[name] = "[redacted]"
+	}
+	return out
 }
 
 // Record appends an event to today's JSONL file.
@@ -73,6 +112,7 @@ func (mc *MetricsCollector) Record(event MetricsEvent) {
 	if event.Timestamp == "" {
 		event.Timestamp = time.Now().UTC().Format(time.RFC3339)
 	}
+	event.Env = redactEnv(event.Env)
 
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -120,7 +160,7 @@ func (mc *MetricsCollector) ensureFile(date string) error {
 	}
 
 	path := filepath.Join(mc.dir, date+".jsonl")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
 	}

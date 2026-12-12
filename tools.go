@@ -6,45 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
 
 func (s *Server) registerTools() {
-	allowed := make([]string, 0, len(s.config.Commands))
-	for name := range s.config.Commands {
-		allowed = append(allowed, name)
-	}
-	sort.Strings(allowed)
-
-	description := `Execute a whitelisted command with optional environment variables and output filters.
-
-The command's basename must be in the configured allowlist. Filters are applied
-left-to-right on stdout, like a pipeline:
-  grep   — keep lines matching a regex pattern
-  grep_v — exclude lines matching a regex pattern
-  jq     — parse output as JSON and apply a jq expression
-  head   — keep the first n lines
-  tail   — keep the last n lines
-  sort   — sort lines (expr: "" for lexicographic, "reverse", "numeric", or "numeric,reverse")
-  uniq   — deduplicate adjacent lines (expr: "" for plain, "count" for counts)
-  wc     — count lines/words/chars (expr: "lines" (default), "words", or "chars")
-
-Filters can be combined: jq to extract, then grep to narrow, then head to limit.
-
-If a command you need is not in the whitelist, or a filter doesn't behave as
-expected, or you find yourself working around a limitation of this tool, tell
-the user. This tool is under active development and feedback about missing
-commands, unhelpful error messages, or filter behaviors that don't match
-expectations is valuable.
-
-If the work requires a command that isn't whitelisted, the answer is usually
-a swamp extension — not expanding the whitelist. Recurring capability belongs
-in structured, validated tooling rather than raw shell access.
-
-Allowed commands for this session: ` + strings.Join(allowed, ", ")
+	description := s.runDescription()
 
 	s.register(Tool{
 		Name:        "run",
@@ -58,12 +25,20 @@ Allowed commands for this session: ` + strings.Join(allowed, ", ")
 				},
 				"cwd": map[string]any{
 					"type":        "string",
-					"description": "Working directory for the command. Defaults to $HOME if not specified.",
+					"description": "Working directory for the command. Defaults to the directory weir was started in.",
 				},
 				"env": map[string]any{
 					"type":                 "object",
 					"description":          "Optional environment variables to set for the command.",
 					"additionalProperties": map[string]any{"type": "string"},
+				},
+				"merge_stderr": map[string]any{
+					"type":        "boolean",
+					"description": "Send stderr down the same stream as stdout, in the order the command wrote them, so filters see both. This is what `2>&1` means. Default false: stderr is shown separately.",
+				},
+				"stdin": map[string]any{
+					"type":        "string",
+					"description": "Text for the command to read on standard input, for example a script for an interpreter that reads one (`python3 -`). This is what a here-document gives.",
 				},
 				"filters": map[string]any{
 					"type":        "array",
@@ -86,7 +61,7 @@ Allowed commands for this session: ` + strings.Join(allowed, ", ")
 				},
 				"timeout": map[string]any{
 					"type":        "number",
-					"description": "Timeout in seconds. 0 for unlimited. Omit to use the configured default.",
+					"description": "Seconds before the command is stopped. Omit for no limit (weir's default). 0 also means no limit.",
 				},
 				"max_lines": map[string]any{
 					"type":        "integer",
@@ -157,6 +132,11 @@ type runArgs struct {
 	Timeout  *int              `json:"timeout,omitempty"`
 	MaxLines *int              `json:"max_lines,omitempty"`
 	MaxBytes *int              `json:"max_bytes,omitempty"`
+
+	// MergeStderr is `2>&1`: filters see stdout and stderr as one stream.
+	MergeStderr bool `json:"merge_stderr,omitempty"`
+	// Stdin is text for the command to read, as a here-document would give it.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 type filterArg struct {
@@ -184,6 +164,12 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 }
 
 func runRejectionReason(cfg *Config, basename string, args []string) string {
+	if cfg.Deny[basename] {
+		if shellNames[basename] {
+			return "shell_denied"
+		}
+		return "command_denied"
+	}
 	if !cfg.IsAllowed(basename) {
 		return "command_not_allowed"
 	}
@@ -200,31 +186,7 @@ func runRejectionReason(cfg *Config, basename string, args []string) string {
 }
 
 func deniedRunResult(cfg *Config, basename string, parts []string, reason string) *ToolResult {
-	intent := basename
-	if len(parts) > 1 && !strings.HasPrefix(parts[1], "-") {
-		intent += " " + parts[1]
-	}
-
-	var detail string
-	switch reason {
-	case "subcommand_must_be_first":
-		detail = "Restricted commands must use the canonical form `command subcommand [args...]`; flags before the subcommand are unsupported."
-	case "missing_subcommand":
-		detail = "This command requires an explicit allowed subcommand."
-	case "subcommand_not_allowed":
-		detail = fmt.Sprintf("Allowed direct subcommands for %q: %s.", basename, strings.Join(cfg.Commands[basename].Subcommands, ", "))
-	default:
-		detail = fmt.Sprintf("Command %q is not in Weir's direct allowlist.", basename)
-	}
-
-	return errorResult(fmt.Sprintf(
-		"The requested operation %q is not available through Weir's intentionally small direct surface. %s\n\n"+
-			"Search Swamp model extensions by service (not operation):\n  swamp extension search %s --content-type models --json\n\n"+
-			"Prefer @swamp/* candidates, but inspect each candidate's types and methods before pulling:\n  swamp extension info <package> --json\n\n"+
-			"Pull only a candidate that exposes the needed type and method. If none does, check installed types:\n  swamp model type search %s --json\n\n"+
-			"If no candidate or installed type covers the operation, extend the closest model type; create a new Swamp model extension only when no type fits.",
-		intent, detail, strconv.Quote(basename), strconv.Quote(basename),
-	))
+	return errorResult(deniedMessage(cfg, basename, parts, reason))
 }
 
 func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolResult {
@@ -246,13 +208,31 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		return errorResult("max_bytes must be non-negative")
 	}
 
-	// Parse command string into binary + args.
-	parts, err := tokenize(args.Command)
-	if err != nil {
-		return errorResult("parse command: " + err.Error())
+	// Read the command string. Shell habits that weir can reproduce exactly become
+	// options; the rest is refused before anything runs, with the call that works.
+	plan, ref := planCommand(args.Command)
+	if ref != nil {
+		s.metrics.Record(refusedMetricsEvent(args, ref))
+		return errorResult(ref.Message + s.scriptHint(ref))
 	}
+	parts := plan.Argv
 	if len(parts) == 0 {
 		return errorResult("empty command")
+	}
+	if len(plan.Translated) > 0 {
+		if plan.Stdin != "" && args.Stdin != "" {
+			return errorResult("the command has a here-document and the call also has stdin: give the input once. Nothing was run.")
+		}
+		// From here the call is the structured one the command string amounted to.
+		// The original text is not kept: it may carry NAME=value secrets.
+		args.Command = quoteArgv(plan.Argv)
+		args.Cwd = joinDir(args.Cwd, plan.Cwd)
+		args.Env = mergeEnv(args.Env, plan.Env)
+		args.Filters = append(append([]filterArg(nil), plan.Filters...), args.Filters...)
+		args.MergeStderr = args.MergeStderr || plan.MergeStderr
+		if plan.Stdin != "" {
+			args.Stdin = plan.Stdin
+		}
 	}
 
 	basename := filepath.Base(parts[0])
@@ -280,12 +260,24 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		filters = append(filters, Filter{Type: ft, Arg: f.Expr})
 	}
 
+	// A filter that can never work is refused now, while nothing is running.
+	// Discovering it after the command has started would mean killing the command.
+	if err := ValidateFilters(filters); err != nil {
+		event := runMetricsEvent(args, basename, parts)
+		event.Allowed = true
+		event.RejectionReason = "invalid_filter"
+		s.metrics.Record(event)
+		return errorResult(err.Error() + "\nNothing was run.")
+	}
+
 	// Build Parsed struct for Execute.
 	parsed := &Parsed{
-		Env:     args.Env,
-		Command: parts[0],
-		Args:    parts[1:],
-		Filters: filters,
+		Env:         args.Env,
+		Command:     parts[0],
+		Args:        parts[1:],
+		Filters:     filters,
+		MergeStderr: args.MergeStderr,
+		Stdin:       args.Stdin,
 	}
 
 	// Determine timeout.
@@ -294,37 +286,117 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		timeoutSec = *args.Timeout
 	}
 
-	// Determine final response limits after filters.
+	// Determine final response limits after filters. When a log store can hold
+	// the rest, the default budget is the small view budget. An explicit
+	// per-command limit or per-request value always wins.
 	maxLines := s.config.MaxOutputFor(basename)
+	maxBytes := s.config.Defaults.MaxOutputBytes
+	if s.logs != nil {
+		if v := s.config.Defaults.ViewLines; v > 0 && s.config.Commands[basename].MaxOutputLines == 0 {
+			maxLines = v
+		}
+		if v := s.config.Defaults.ViewBytes; v > 0 {
+			maxBytes = v
+		}
+	}
 	if args.MaxLines != nil {
 		maxLines = *args.MaxLines
 	}
-	maxBytes := s.config.Defaults.MaxOutputBytes
 	if args.MaxBytes != nil {
 		maxBytes = *args.MaxBytes
 	}
 
-	// Execute with timing.
-	start := time.Now()
-	result, err := ExecuteWithLimits(ctx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd)
-	durationMs := time.Since(start).Milliseconds()
+	// Register the run before its process starts, so it can be found while it is
+	// running, and let the job manager own it. The command does not belong to
+	// this request: if it outlives the soft wait it carries on as a job.
+	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: parts, Cwd: args.Cwd, EnvNames: envNames(args.Env), TimeoutSec: timeoutSec})
+	if err != nil {
+		return errorResult(err.Error())
+	}
+
+	var rl *runLog
+	var sinks execSinks
+	if s.logs != nil {
+		if rl = newRunLog(s.logs, logProject(args.Cwd), args.Command); rl != nil {
+			sinks = rl.sinks()
+		}
+	}
+	sinks = mergeSinks(sinks, handle.sinks())
+
+	go func() {
+		start := time.Now()
+		result, execErr := executeWithSinks(execCtx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
+		response, logInfo := s.finishRun(finishedRun{
+			args: args, basename: basename, parts: parts, filters: filters, log: rl, plan: plan,
+			result: result, err: execErr, duration: time.Since(start), maxLines: maxLines, maxBytes: maxBytes,
+		})
+		handle.finish(response, result, execErr, logInfo)
+	}()
+	return s.awaitRun(ctx, handle)
+}
+
+// finishedRun is everything known when a command has ended.
+type finishedRun struct {
+	args     runArgs
+	basename string
+	parts    []string
+	filters  []Filter
+	plan     *Plan
+	log      *runLog
+	result   *RunResult
+	err      error
+	duration time.Duration
+	maxLines int
+	maxBytes int
+}
+
+// finishRun turns how a command ended into the response run returns: it stores
+// the log, shapes the output to the budget, and records telemetry. It runs
+// whether or not anyone is still waiting for the answer.
+func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
+	args, result, err := f.args, f.result, f.err
+	durationMs := f.duration.Milliseconds()
+	stderrOver := result != nil && !stderrFits(result.Stderr, f.maxLines, f.maxBytes)
+	logInfo := finishRunLog(f.log, result, err, stderrOver)
 
 	if err != nil {
-		event := runMetricsEvent(args, basename, parts)
+		event := runMetricsEvent(args, f.basename, f.parts)
 		event.Allowed = true
 		event.RejectionReason = "execution_error"
 		event.DurationMs = durationMs
 		s.metrics.Record(event)
-		return errorResult(err.Error())
+		return errorResult(err.Error() + logInfo.errorSuffix()), logInfo
+	}
+	result.Log = logInfo
+	if f.plan != nil && len(f.plan.Translated) > 0 {
+		result.Translation = "ran as " + f.plan.equivalentCall() + ". Pass them like that next time. The exit code is the command's own, not the last stage's."
+	}
+	// Output over budget is read from the stored log, so stdout and stderr share
+	// one bounded view in the order they were written. Large stderr alone counts.
+	if logInfo != nil && len(f.filters) == 0 && (result.Truncated || stderrOver) {
+		s.shapeFromLog(result, logInfo, f.maxLines, f.maxBytes)
+	}
+	// Whatever was not reshaped from the log (filtered output, or no log) still
+	// keeps stderr inside the budget, newest lines first to go last.
+	if !stderrFits(result.Stderr, f.maxLines, f.maxBytes) {
+		result.Stderr = boundStderr(result.Stderr, f.maxLines, f.maxBytes)
+	}
+	if result.TimedOut {
+		zero := 0
+		result.Hint = "The command was stopped at its timeout. To run it with no time limit and follow it, start a job, then use job_wait and job_logs:\n" +
+			callText("job_start", suggestion{Command: args.Command, Cwd: args.Cwd, Env: args.Env, Timeout: &zero})
 	}
 
 	// Count output lines for metrics.
 	outputLines := countLines(result.Stdout)
 	exitCode := result.ExitCode
 
-	event := runMetricsEvent(args, basename, parts)
+	event := runMetricsEvent(args, f.basename, f.parts)
 	event.Allowed = true
 	event.ExitCode = &exitCode
+	if f.plan != nil {
+		event.Translated = f.plan.Translated
+	}
 	event.DurationMs = durationMs
 	event.OutputLinesPre = outputLines
 	event.OutputLinesPost = outputLines // same if no filters changed line count at this level
@@ -332,7 +404,11 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	event.StderrTruncated = result.StderrTruncated
 	s.metrics.Record(event)
 
-	return textResult(formatResult(result))
+	reference := "run a narrower command, or lower max_lines and max_bytes"
+	if logInfo != nil {
+		reference = logInfo.reference()
+	}
+	return textResult(fitWire(formatResult(result), reference)), logInfo
 }
 
 type findArgs struct {
@@ -524,13 +600,27 @@ func formatResult(r *RunResult) string {
 		meta = append(meta, fmt.Sprintf("exit_code=%d", r.ExitCode))
 	}
 	if r.Truncated {
-		meta = append(meta, "truncated=true (final output reached max_lines or max_bytes)")
+		if r.Shaped {
+			meta = append(meta, "truncated=true (output exceeded the response budget; the start and end are shown)")
+		} else {
+			meta = append(meta, "truncated=true (final output reached max_lines or max_bytes)")
+		}
+	}
+	meta = append(meta, r.ViewNotes...)
+	if r.Translation != "" {
+		meta = append(meta, "translated: "+r.Translation)
+	}
+	if r.Hint != "" {
+		meta = append(meta, r.Hint)
 	}
 	if r.StderrTruncated {
 		meta = append(meta, "stderr_truncated=true (stderr reached max_stream_bytes)")
 	}
 	if r.Stderr != "" {
 		meta = append(meta, fmt.Sprintf("stderr=%s", strings.TrimSpace(r.Stderr)))
+	}
+	if r.Log != nil && !r.Log.Fit {
+		meta = append(meta, r.Log.reference())
 	}
 
 	if len(meta) > 0 {

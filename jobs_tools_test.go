@@ -47,7 +47,7 @@ func hasJSONKey(value any, key string) bool {
 
 func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 	manager := testJobs(t, 1)
-	job, err := manager.Start(`sh -c "printf secret; printf diagnostic >&2"`, "", nil, 0, "metadata")
+	job, err := manager.Start(`sh -c "printf secret; printf diagnostic >&2"`, "", nil, nil, "metadata")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,9 @@ func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 
 	results := []*ToolResult{
 		server.handleJobGet(context.Background(), jobParams(job.ID, "")),
-		server.handleJobWait(context.Background(), jobParams(job.ID, `,"timeout":1`)),
+		// Metadata only: the default now adds a bounded `output` field, covered by
+		// TestJobWaitReturnsTheOutputUnlessToldNot. This checks the lifecycle shape.
+		server.handleJobWait(context.Background(), jobParams(job.ID, `,"timeout":1,"include_output":false`)),
 		server.handleJobList(context.Background(), json.RawMessage(`{"limit":10}`)),
 		server.handleJobCancel(context.Background(), jobParams(job.ID, "")),
 	}
@@ -70,7 +72,7 @@ func TestLifecycleResponsesExcludeCapturedLogs(t *testing.T) {
 
 func TestJobLogsApplyExplicitByteAndLineBounds(t *testing.T) {
 	manager := testJobs(t, 1)
-	job, err := manager.Start(`sh -c "printf 123456789; printf abcdefghij >&2"`, "", nil, 0, "logs")
+	job, err := manager.Start(`sh -c "printf 123456789; printf abcdefghij >&2"`, "", nil, nil, "logs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +102,7 @@ func TestJobLogsApplyExplicitByteAndLineBounds(t *testing.T) {
 func TestJobListReturnsBoundedPage(t *testing.T) {
 	manager := testJobs(t, 1)
 	for i := 0; i < 2; i++ {
-		job, err := manager.Start(`sh -c "printf job"`, "", nil, 0, "page")
+		job, err := manager.Start(`sh -c "printf job"`, "", nil, nil, "page")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -50,6 +52,9 @@ type Job struct {
 	Stderr         string     `json:"stderr,omitempty"`
 	StdoutCut      bool       `json:"stdout_truncated,omitempty"`
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
+	LogID          string     `json:"log_id,omitempty"`   // full output in the log store, set when the job ends
+	OwnerID        string     `json:"owner_id,omitempty"` // the weir process that runs the job
+	Origin         string     `json:"origin,omitempty"`   // "run" for a run that outlived its soft wait
 }
 
 type jobRuntime struct {
@@ -60,45 +65,109 @@ type jobRuntime struct {
 	stdout *jobLog
 	stderr *jobLog
 	env    map[string]string
+	runlog *runLog // streams the job's output into the log store; nil when logging is off
+
+	// A `run` is registered here before its process starts. It is only written
+	// to disk, and kept after it finishes, if it outlives its soft wait.
+	isRun   bool
+	adopted bool
+	result  *ToolResult // what run returns for it, kept in memory for job_wait
 }
 
+// jobLog captures a job's output in memory within a fixed limit. It keeps the
+// first half and the newest half, because the latest output is what a caller
+// watching a job needs. The complete output also goes to the log store.
 type jobLog struct {
 	mu        sync.Mutex
-	buf       []byte
-	limit     int
-	truncated bool
+	head      []byte
+	headLimit int
+	tail      *tailRing
+}
+
+func newJobLog(limit int) *jobLog {
+	head := limit / 2
+	return &jobLog{headLimit: head, tail: newTailRing(limit - head)}
 }
 
 func (l *jobLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if remaining := l.limit - len(l.buf); remaining > 0 {
-		if len(p) > remaining {
-			l.buf = append(l.buf, p[:remaining]...)
-			l.truncated = true
-		} else {
-			l.buf = append(l.buf, p...)
+	n := len(p)
+	if room := l.headLimit - len(l.head); room > 0 {
+		k := room
+		if k > len(p) {
+			k = len(p)
 		}
-	} else {
-		l.truncated = true
+		l.head = append(l.head, p[:k]...)
+		p = p[k:]
 	}
-	return len(p), nil
+	if len(p) > 0 {
+		l.tail.write(p)
+	}
+	return n, nil
 }
 
 func (l *jobLog) snapshot() (string, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return string(l.buf), l.truncated
+	if l.tail.dropped == 0 {
+		return string(l.head) + string(l.tail.bytes()), false
+	}
+	return fmt.Sprintf("%s\n[weir: %d bytes omitted from this log]\n%s", l.head, l.tail.dropped, l.tail.bytes()), true
 }
 
 type JobManager struct {
 	cfg     *Config
 	root    string
+	logs    *LogStore // optional; when set, every job's full output is stored
 	mu      sync.Mutex
 	jobs    map[string]*jobRuntime
 	pending []string
 	running int
 	closed  bool
+
+	// ownerID names this weir process in the job files it writes. lock is held
+	// for the process lifetime, so another weir sharing the directory can tell a
+	// live owner from a dead one.
+	ownerID string
+	lock    *os.File
+
+	// Runs execute under baseCtx, not under the request that started them, so a
+	// run that outlives its request keeps going. Shutdown cancels it.
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+}
+
+// UseLogs makes every job store its full output in the log store. Call it
+// before starting jobs.
+func (m *JobManager) UseLogs(store *LogStore) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logs = store
+}
+
+// finishJobLog stores a job's output and returns the log id, or "" when the
+// job printed nothing or the log could not be stored.
+func finishJobLog(rl *runLog, waitErr error) string {
+	if rl == nil {
+		return ""
+	}
+	exit := 0
+	if waitErr != nil {
+		exit = -1
+		if ee, ok := waitErr.(*exec.ExitError); ok {
+			exit = ee.ExitCode()
+		}
+	}
+	meta, err := rl.finish(exit, waitErr != nil, false)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[weir] job log not stored: %v\n", err)
+		return ""
+	}
+	if meta == nil {
+		return ""
+	}
+	return meta.ID
 }
 
 func NewJobManager(cfg *Config) (*JobManager, error) {
@@ -115,6 +184,7 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 		cfg.Jobs.Retention = 7 * 24 * time.Hour
 	}
 	m := &JobManager{cfg: cfg, root: cfg.Jobs.Dir, jobs: make(map[string]*jobRuntime)}
+	m.baseCtx, m.baseCancel = context.WithCancel(context.Background())
 	if m.root == "" {
 		return m, nil
 	}
@@ -125,19 +195,28 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read job directory: %w", err)
 	}
+	m.claimOwnership()
 	for _, entry := range entries {
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(m.root, entry.Name()))
-		if err != nil {
-			return nil, err
-		}
+		path := filepath.Join(m.root, entry.Name())
+		data, err := os.ReadFile(path)
 		var job Job
-		if err := json.Unmarshal(data, &job); err != nil {
-			return nil, fmt.Errorf("parse job %s: %w", entry.Name(), err)
+		if err == nil {
+			err = json.Unmarshal(data, &job)
+		}
+		if err != nil {
+			// One unreadable file must not stop weir. Set it aside so it is not
+			// parsed, and complained about, at every start.
+			fmt.Fprintf(os.Stderr, "[weir] skipping unreadable job file %s: %v\n", entry.Name(), err)
+			_ = os.Rename(path, path+".corrupt")
+			continue
 		}
 		if job.State == JobQueued || job.State == JobRunning || job.State == JobCancellationRequested {
+			if ownerIsAlive(m.root, job.OwnerID) {
+				continue // another weir owns this job and is still running it
+			}
 			now := time.Now().UTC()
 			job.State = JobInterrupted
 			job.FinishedAt = &now
@@ -149,31 +228,97 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 	return m, nil
 }
 
+// claimOwnership marks this process as the owner of the jobs it writes. It is
+// best effort: without it, weir behaves as it did before ownership existed.
+func (m *JobManager) claimOwnership() {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return
+	}
+	id := hex.EncodeToString(b[:])
+	f, err := os.OpenFile(filepath.Join(m.root, ownerLockName(id)), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return
+	}
+	if ok, err := tryLockExclusive(f); err != nil || !ok {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return
+	}
+	m.ownerID, m.lock = id, f
+}
+
+func ownerLockName(id string) string { return ".owner-" + id + ".lock" }
+
+// ownerIsAlive reports whether the weir that wrote a job is still running. A job
+// with no owner (written before owners existed), or whose owner's lock is free,
+// belongs to a process that is gone.
+func ownerIsAlive(root, ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	path := filepath.Join(root, ownerLockName(ownerID))
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	free, err := tryLockExclusive(f)
+	if err != nil {
+		return true // cannot tell, so do not rewrite someone else's job
+	}
+	if free {
+		_ = os.Remove(path) // the owner is gone; tidy its lock
+		return false
+	}
+	return true
+}
+
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
 
-func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout int, attribution string) (*Job, error) {
-	parts, err := tokenize(command)
-	if err != nil || len(parts) == 0 {
-		return nil, fmt.Errorf("parse command: %w", err)
+func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout *int, attribution string) (*Job, error) {
+	plan, ref := planCommand(command)
+	if ref != nil {
+		return nil, ref
+	}
+	if len(plan.Filters) > 0 {
+		return nil, &Refusal{ID: "shell.pipe", Message: "Not run: job_start does not filter output. Start the job as it is, then read it with job_logs, or search it with log_query (grep, lines, filters). To filter the output of a command you wait for, use run with filters."}
+	}
+	if plan.Stdin != "" {
+		return nil, &Refusal{ID: "shell.redirect", Message: "Not run: job_start cannot give a command input. Use run with stdin for that."}
+	}
+	parts := plan.Argv
+	cwd = joinDir(cwd, plan.Cwd)
+	env = mergeEnv(env, plan.Env)
+	if len(parts) == 0 {
+		return nil, errors.New("empty command")
 	}
 	basename := filepath.Base(parts[0])
 	if !m.cfg.IsAllowed(basename) || !m.cfg.IsSubcommandAllowed(basename, parts[1:]) {
-		return nil, errors.New("job command is not permitted by Weir's restricted command surface")
+		return nil, errors.New(deniedMessage(m.cfg, basename, parts, runRejectionReason(m.cfg, basename, parts[1:])))
 	}
-	path, err := m.cfg.Resolve(basename)
+	path, err := m.cfg.ResolveFor(parts[0], cwd)
 	if err != nil {
 		return nil, err
 	}
-	if timeout <= 0 {
-		timeout = m.cfg.TimeoutFor(basename)
+	// A nil timeout inherits the configured default. Zero means no time limit,
+	// which is what a long build or apply needs. A negative value is a mistake.
+	var seconds int
+	switch {
+	case timeout == nil:
+		seconds = m.cfg.TimeoutFor(basename)
+	case *timeout < 0:
+		return nil, errors.New("timeout must be 0 (no time limit) or a positive number of seconds")
+	default:
+		seconds = *timeout
 	}
 	id, err := newJobID()
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: timeout, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now}
-	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: &jobLog{limit: m.cfg.Jobs.LogBytes}, stderr: &jobLog{limit: m.cfg.Jobs.LogBytes}, env: copyEnv(env)}
+	job := &Job{ID: id, State: JobQueued, Command: basename, Argv: append([]string{path}, parts[1:]...), Cwd: cwd, Env: envNames(env), TimeoutSeconds: seconds, Attribution: attribution, EffectScope: "local_process_tree", CreatedAt: now, OwnerID: m.ownerID}
+	r := &jobRuntime{job: job, done: make(chan struct{}), stdout: newJobLog(m.cfg.Jobs.LogBytes), stderr: newJobLog(m.cfg.Jobs.LogBytes), env: copyEnv(env)}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -181,14 +326,20 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	m.jobs[id] = r
 	m.pending = append(m.pending, id)
+	// Recording the job is bookkeeping. If it fails the job still runs, and the
+	// caller is told it started: an error here would invite a retry that runs the
+	// command a second time.
 	if err := m.persistLocked(job); err != nil {
-		return nil, err
+		fmt.Fprintf(os.Stderr, "[weir] job %s was not recorded on disk: %v\n", id, err)
 	}
 	m.pumpLocked()
 	return copyJob(job), nil
 }
 
 func (m *JobManager) pumpLocked() {
+	if m.closed {
+		return // shutting down: nothing new starts
+	}
 	for m.running < m.cfg.Jobs.MaxConcurrent && len(m.pending) > 0 {
 		id := m.pending[0]
 		m.pending = m.pending[1:]
@@ -226,8 +377,18 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 		cmd.Env = append(cmd.Env, k+"="+v)
 	}
 	cmd.Stdout, cmd.Stderr = r.stdout, r.stderr
+	if m.logs != nil {
+		if rl := newRunLog(m.logs, logProject(r.job.Cwd), strings.Join(r.job.Argv, " ")); rl != nil {
+			r.runlog = rl
+			cmd.Stdout = io.MultiWriter(r.stdout, writerFunc(rl.writeStdout))
+			cmd.Stderr = io.MultiWriter(r.stderr, writerFunc(rl.writeStderr))
+		}
+	}
 	r.cmd = cmd
 	if err := cmd.Start(); err != nil {
+		if r.runlog != nil {
+			r.runlog.w.Abort()
+		}
 		m.finishLocked(r, JobFailed, nil, "start: "+err.Error())
 		m.mu.Unlock()
 		return
@@ -237,7 +398,11 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	m.mu.Unlock()
 
 	err := cmd.Wait()
+	// Store the output before the job is marked finished, so anyone woken by
+	// the state change can already see the log id.
+	logID := finishJobLog(r.runlog, err)
 	m.mu.Lock()
+	r.job.LogID = logID
 	state := JobSucceeded
 	var exit *int
 	message := ""
@@ -246,6 +411,10 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	} else if ctx.Err() == context.DeadlineExceeded {
 		state = JobFailed
 		message = "job timed out"
+	} else if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// The job exited 0 but a descendant kept its output pipes open, so
+		// later output from that descendant is not captured.
+		message = "job exited 0; a descendant process still holds its output pipes and later output is not captured"
 	} else if err != nil {
 		state = JobFailed
 		message = err.Error()
@@ -266,6 +435,15 @@ func (m *JobManager) finishLocked(r *jobRuntime, state JobState, exit *int, mess
 	}
 	r.job.Stdout, r.job.StdoutCut = r.stdout.snapshot()
 	r.job.Stderr, r.job.StderrCut = r.stderr.snapshot()
+	if r.job.LogID != "" {
+		// The log store holds the output. A second copy in the record would only
+		// sit in memory until the process exits.
+		r.job.Stdout, r.job.Stderr = "", ""
+	}
+	// The output now lives in the job record and the log store. Let go of the
+	// capture buffers and the recorder, which would otherwise be kept for the
+	// life of the process.
+	r.stdout, r.stderr, r.runlog, r.cmd = nil, nil, nil, nil
 	_ = m.persistLocked(r.job)
 	m.running--
 	close(r.done)
@@ -279,12 +457,25 @@ func (m *JobManager) Get(id string) (*Job, error) {
 	if r == nil {
 		return nil, os.ErrNotExist
 	}
+	return snapshotLocked(r), nil
+}
+
+// snapshotLocked copies a job with its live output. Callers that already hold
+// the runtime use it, so a run that was dropped from the registry when it
+// finished can still be reported.
+func snapshotLocked(r *jobRuntime) *Job {
 	j := copyJob(r.job)
 	if r.stdout != nil {
 		j.Stdout, j.StdoutCut = r.stdout.snapshot()
 		j.Stderr, j.StderrCut = r.stderr.snapshot()
 	}
-	return j, nil
+	return j
+}
+
+func (m *JobManager) snapshot(r *jobRuntime) *Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return snapshotLocked(r)
 }
 
 // Wait returns when a job becomes terminal, the caller cancels, or the wait
@@ -304,7 +495,7 @@ func (m *JobManager) Wait(ctx context.Context, id string, timeout time.Duration)
 
 	select {
 	case <-done:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	default:
 	}
 
@@ -312,9 +503,9 @@ func (m *JobManager) Wait(ctx context.Context, id string, timeout time.Duration)
 	defer timer.Stop()
 	select {
 	case <-done:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	case <-timer.C:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -383,33 +574,51 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 		return j, nil
 	}
 	r.job.State = JobCancellationRequested
-	_ = m.persistLocked(r.job)
-	if r.cmd != nil {
-		_ = terminateProcessTree(r.cmd)
+	if !r.isRun || r.adopted {
+		_ = m.persistLocked(r.job) // a run that has not been adopted is not on disk
+	}
+	// Cancelling the context sends SIGTERM to the process group, then SIGKILL
+	// after the grace period (see configureProcessTree).
+	if r.cancel != nil {
+		r.cancel()
 	}
 	done := r.done
 	m.mu.Unlock()
 	<-done
-	return m.Get(id)
+	return m.snapshot(r), nil
 }
 
-func (m *JobManager) Cleanup() (int, error) {
+// Cleanup expires finished jobs that are past retention, and removes jobs that
+// have been expired for another retention period. The summary of an expired job
+// stays for that long, so a caller can tell "expired" from "unknown id".
+func (m *JobManager) Cleanup() (expired, removed int, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	cutoff := time.Now().Add(-m.cfg.Jobs.Retention)
-	n := 0
-	for _, r := range m.jobs {
-		if r.job.FinishedAt != nil && r.job.FinishedAt.Before(cutoff) && r.job.State != JobExpired {
+	now := time.Now()
+	cutoff := now.Add(-m.cfg.Jobs.Retention)
+	removeBefore := now.Add(-2 * m.cfg.Jobs.Retention)
+	for id, r := range m.jobs {
+		if r.job.FinishedAt == nil {
+			continue
+		}
+		switch {
+		case r.job.State == JobExpired && r.job.FinishedAt.Before(removeBefore):
+			if m.root != "" {
+				_ = os.Remove(filepath.Join(m.root, id+".json"))
+			}
+			delete(m.jobs, id)
+			removed++
+		case r.job.State != JobExpired && r.job.FinishedAt.Before(cutoff):
 			r.job.State = JobExpired
 			r.job.Stdout, r.job.Stderr = "", ""
 			r.job.StdoutCut, r.job.StderrCut = false, false
 			if err := m.persistLocked(r.job); err != nil {
-				return n, err
+				return expired, removed, err
 			}
-			n++
+			expired++
 		}
 	}
-	return n, nil
+	return expired, removed, nil
 }
 func (m *JobManager) Shutdown() {
 	m.mu.Lock()
@@ -424,17 +633,52 @@ func (m *JobManager) Shutdown() {
 			ids = append(ids, id)
 		}
 	}
-	m.mu.Unlock()
-	for _, id := range ids {
-		_, _ = m.Cancel(id)
+	// Jobs that never started are cancelled, not left queued: nothing may start
+	// while weir is going away.
+	now := time.Now().UTC()
+	for _, id := range m.pending {
+		if r := m.jobs[id]; r != nil && r.job.State == JobQueued {
+			r.job.State, r.job.FinishedAt = JobCancelled, &now
+			r.job.TerminalError = "weir shut down before the job started"
+			_ = m.persistLocked(r.job)
+			close(r.done)
+		}
 	}
+	m.pending = nil
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = m.Cancel(id)
+		}()
+	}
+	wg.Wait()
+	m.baseCancel()
+	m.releaseOwnership()
+}
+
+// releaseOwnership drops the lock that tells other weirs this one is alive.
+func (m *JobManager) releaseOwnership() {
+	if m.lock == nil {
+		return
+	}
+	_ = os.Remove(m.lock.Name())
+	_ = m.lock.Close()
+	m.lock = nil
 }
 
 func (m *JobManager) persistLocked(job *Job) error {
 	if m.root == "" {
 		return nil
 	}
-	data, err := json.MarshalIndent(job, "", "  ")
+	// A job file records what happened, never what was printed. Output belongs to
+	// the log store, or, with stored output off, to memory alone, so that turning
+	// storage off keeps output off the disk.
+	disk := *job
+	disk.Stdout, disk.Stderr = "", ""
+	data, err := json.MarshalIndent(&disk, "", "  ")
 	if err != nil {
 		return err
 	}

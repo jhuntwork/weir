@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func objectSchema(properties map[string]any, required ...string) map[string]any {
@@ -43,6 +44,8 @@ type jobMetadata struct {
 	TerminalError  string     `json:"terminal_error,omitempty"`
 	StdoutCut      bool       `json:"stdout_truncated,omitempty"`
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
+	LogID          string     `json:"log_id,omitempty"`
+	Origin         string     `json:"origin,omitempty"`
 }
 
 func metadataFor(job *Job) *jobMetadata {
@@ -66,6 +69,8 @@ func metadataFor(job *Job) *jobMetadata {
 		TerminalError:  job.TerminalError,
 		StdoutCut:      job.StdoutCut,
 		StderrCut:      job.StderrCut,
+		LogID:          job.LogID,
+		Origin:         job.Origin,
 	}
 }
 
@@ -73,40 +78,45 @@ func metadataText(job *Job) *ToolResult {
 	return jobText(metadataFor(job))
 }
 
+// boundJobLog keeps the most recent lines and bytes of a captured log. A caller
+// watching a job wants what it printed last.
 func boundJobLog(value string, maxBytes, maxLines int) (string, bool) {
 	truncated := false
-	if countLines(value) > maxLines {
-		end := 0
-		for lines := 0; lines < maxLines; lines++ {
-			relative := strings.IndexByte(value[end:], byte(10))
+	if total := countLines(value); total > maxLines {
+		start := 0
+		for skipped := 0; skipped < total-maxLines; skipped++ {
+			relative := strings.IndexByte(value[start:], byte(10))
 			if relative < 0 {
 				break
 			}
-			end += relative + 1
+			start += relative + 1
 		}
-		value = value[:end]
+		value = value[start:]
 		truncated = true
 	}
 	if len(value) > maxBytes {
-		value = value[:maxBytes]
+		value = value[len(value)-maxBytes:]
+		for len(value) > 0 && !utf8.RuneStart(value[0]) {
+			value = value[1:]
+		}
 		truncated = true
 	}
 	return value, truncated
 }
 
 func (s *Server) registerJobTools() {
-	s.register(Tool{Name: "job_start", Description: "Start an inspectable server-lifetime local job using Weir's existing restricted command surface. Returns an opaque job ID; this is not a detached shell or a remote-work guarantee.", InputSchema: objectSchema(map[string]any{
-		"command": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}, "env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}}, "timeout": map[string]any{"type": "integer", "minimum": 0}, "attribution": map[string]any{"type": "string"},
+	s.register(Tool{Name: "job_start", Description: "Start a command and do not wait for it, for example a dev server you only want to watch, or a build you will check later. It returns a job id immediately. A run that takes longer than its wait becomes a job by itself, so you do not need this just because a command is slow. Follow it with job_wait (wait up to a number of seconds) and job_logs (the most recent output); cancel it with job_cancel. A job has no time limit unless you pass timeout; the operator's --timeout applies when you omit it. Jobs run until they finish or the weir session ends. This is not a detached shell, and cancelling does not undo anything the command already changed elsewhere.", InputSchema: objectSchema(map[string]any{
+		"command": map[string]any{"type": "string", "description": "One plain command with arguments. No pipes, redirects or && (see run)."}, "cwd": map[string]any{"type": "string", "description": "Working directory. Defaults to the directory weir was started in."}, "env": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Environment variables for the command."}, "timeout": map[string]any{"type": "integer", "minimum": 0, "description": "Seconds before the job is stopped. Omit to use weir's default, which is no limit unless the operator set --timeout. 0 means no limit."}, "attribution": map[string]any{"type": "string", "description": "Optional label to recognise the job later."},
 	}, "command")}, s.handleJobStart)
 	s.register(Tool{Name: "job_get", Description: "Get one job's observable lifecycle state, outcome, and bounded captured metadata.", InputSchema: objectSchema(map[string]any{"id": map[string]any{"type": "string"}}, "id")}, s.handleJobGet)
 	s.register(Tool{Name: "job_wait", Description: "Wait up to a bounded number of seconds for one job to become terminal, then return its current metadata. A wait timeout never cancels the job.", InputSchema: objectSchema(map[string]any{
-		"id": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer", "minimum": 1, "maximum": 300},
+		"id": map[string]any{"type": "string"}, "timeout": map[string]any{"type": "integer", "minimum": 1, "maximum": 300, "description": "Seconds to wait for the job to finish."}, "include_output": map[string]any{"type": "boolean", "description": "When the job has finished, its bounded output is included in the response (default true; pass false to leave it out). For a run that was handed over to a job, this is exactly what run would have returned."},
 	}, "id", "timeout")}, s.handleJobWait)
 	s.register(Tool{Name: "job_list", Description: "List a bounded page of inspectable local job metadata in newest-first order.", InputSchema: objectSchema(map[string]any{
 		"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobListLimit},
 		"offset": map[string]any{"type": "integer", "minimum": 0},
 	})}, s.handleJobList)
-	s.register(Tool{Name: "job_logs", Description: "Read explicitly bounded captured stdout and stderr for one job, with capture and response truncation flags.", InputSchema: objectSchema(map[string]any{
+	s.register(Tool{Name: "job_logs", Description: "Read the most recent captured stdout and stderr of one job (the last lines and bytes, within explicit bounds), with capture and response truncation flags. While a job runs this is the live tail. When it ends, the complete output is stored and the response carries a log_id: use log_query to search it or read any line range.", InputSchema: objectSchema(map[string]any{
 		"id":        map[string]any{"type": "string"},
 		"max_bytes": map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobLogBytes},
 		"max_lines": map[string]any{"type": "integer", "minimum": 1, "maximum": maxJobLogLines},
@@ -118,7 +128,7 @@ func (s *Server) registerJobTools() {
 type jobStartArgs struct {
 	Command, Cwd, Attribution string
 	Env                       map[string]string
-	Timeout                   int
+	Timeout                   *int // nil: inherit the default, 0: no limit
 }
 
 func decodeJobID(params json.RawMessage) (string, error) {
@@ -167,8 +177,9 @@ func (s *Server) handleJobGet(_ context.Context, params json.RawMessage) *ToolRe
 }
 func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *ToolResult {
 	var p struct {
-		ID      string `json:"id"`
-		Timeout int    `json:"timeout"`
+		ID            string `json:"id"`
+		Timeout       int    `json:"timeout"`
+		IncludeOutput *bool  `json:"include_output"`
 	}
 	if err := json.Unmarshal(params, &p); err != nil {
 		return errorResult("parse params: " + err.Error())
@@ -185,6 +196,14 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 			return errorResult("job not found")
 		}
 		return errorResult(err.Error())
+	}
+	// Waiting for a job and wanting its result are the same intent, so the output
+	// comes with the wait unless the caller says it does not want it.
+	if (p.IncludeOutput == nil || *p.IncludeOutput) && isTerminal(j.State) {
+		return jobText(struct {
+			*jobMetadata
+			Output string `json:"output,omitempty"`
+		}{metadataFor(j), s.jobOutput(j)})
 	}
 	return metadataText(j)
 }
@@ -248,20 +267,30 @@ func (s *Server) handleJobLogs(_ context.Context, params json.RawMessage) *ToolR
 	if err != nil {
 		return errorResult("job not found")
 	}
+	if j.LogID != "" && j.Stdout == "" && j.Stderr == "" && s.logs != nil {
+		// A finished job keeps its output in the log store, not in its record.
+		j.Stdout, j.Stderr = s.storedJobOutput(j.LogID)
+	}
 	stdout, stdoutResponseCut := boundJobLog(j.Stdout, maxBytes, maxLines)
 	stderr, stderrResponseCut := boundJobLog(j.Stderr, maxBytes, maxLines)
-	return jobText(map[string]any{
+	response := map[string]any{
 		"id":                        j.ID,
 		"state":                     j.State,
 		"stdout":                    stdout,
 		"stderr":                    stderr,
+		"view":                      "the most recent output",
 		"stdout_truncated":          j.StdoutCut,
 		"stderr_truncated":          j.StderrCut,
 		"stdout_response_truncated": stdoutResponseCut,
 		"stderr_response_truncated": stderrResponseCut,
 		"max_bytes":                 maxBytes,
 		"max_lines":                 maxLines,
-	})
+	}
+	if j.LogID != "" {
+		response["log_id"] = j.LogID
+		response["full_output"] = fmt.Sprintf("log_query {\"id\":%q}", j.LogID)
+	}
+	return jobText(response)
 }
 func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *ToolResult {
 	id, err := decodeJobID(params)
@@ -275,9 +304,9 @@ func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *Too
 	return metadataText(j)
 }
 func (s *Server) handleJobCleanup(_ context.Context, _ json.RawMessage) *ToolResult {
-	n, err := s.jobs.Cleanup()
+	expired, removed, err := s.jobs.Cleanup()
 	if err != nil {
 		return errorResult(err.Error())
 	}
-	return jobText(map[string]any{"expired": n})
+	return jobText(map[string]any{"expired": expired, "removed": removed})
 }
