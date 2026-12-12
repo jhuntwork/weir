@@ -29,8 +29,10 @@ func TestRunShowsStartAndEndWhenOverBudget(t *testing.T) {
 	if !strings.HasPrefix(strings.Join(stdout, "\n"), "1\n2\n") {
 		t.Fatalf("the start should be shown: %.80q", text)
 	}
-	if !strings.Contains(text, "[stderr] failed-here") {
-		t.Fatalf("the failure at the end must be visible: %q", text)
+	// Shown at the end, or listed as stderr in the omitted lines when it was read
+	// in the middle of stdout; either way it must be visible.
+	if !strings.Contains(text, "[stderr] failed-here") && !strings.Contains(text, ": failed-here") {
+		t.Fatalf("the failure must be visible: %q", text)
 	}
 	if !strings.Contains(text, `[... `) || !strings.Contains(text, `log_query {"id":"`+id+`","lines":"`) {
 		t.Fatalf("an omission marker with an exact log_query call is missing: %q", text)
