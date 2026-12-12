@@ -74,6 +74,94 @@ Weir only shapes behavior when it is the agent's way to run commands. If the
 harness also hands the agent a shell, the agent will use the shell. Remove or
 deny the shell and give the agent weir.
 
+## Install
+
+Weir needs Go 1.26 or later to build.
+
+```
+go install github.com/jhuntwork/weir@latest
+```
+
+This puts `weir` in `$(go env GOPATH)/bin` (usually `~/go/bin`). Make sure that
+directory is on the `PATH` your agent's client sees, or give the client the full
+path to the binary.
+
+To build from a checkout instead, run `go build -o weir .` and put the binary
+anywhere on your `PATH`.
+
+## Set up a client
+
+Setting up a client takes two steps: add weir as an MCP server, then take away
+the client's own shell tool. Leave out the second step and the agent keeps using
+the shell (see [What weir is not](#what-weir-is-not)).
+
+Weir runs a command in the directory the client starts it in unless the call
+gives `cwd`. Pass any [flags](#flags) after `weir` in the commands below.
+
+### Claude Code
+
+Add the server. `--scope user` makes it available in every project; leave it out
+to add weir to the current project only.
+
+```
+claude mcp add --scope user weir -- weir
+```
+
+Then deny the tools that run shell commands. `Monitor` runs one too, so deny it
+along with `Bash`. Put this in `~/.claude/settings.json` for every project, or in
+`.claude/settings.json` for one:
+
+```json
+{
+  "permissions": {
+    "deny": ["Bash", "Monitor"]
+  }
+}
+```
+
+To try weir for a single session without changing settings, run
+`claude --disallowedTools "Bash Monitor"`. `claude mcp list` shows whether weir
+is connected.
+
+### Codex
+
+Add the server:
+
+```
+codex mcp add weir -- weir
+```
+
+Then turn off Codex's shell tool in `~/.codex/config.toml`. This removes
+`exec_command` and `write_stdin` from what the model can call:
+
+```toml
+[features]
+shell_tool = false
+```
+
+To try it for a single session, run `codex --disable shell_tool`.
+`codex mcp list` shows the server.
+
+### Other clients
+
+Most other MCP clients take a JSON entry like this one. Check where your client
+keeps it, and how it turns off its built-in terminal or shell tool:
+
+```json
+{
+  "mcpServers": {
+    "weir": {
+      "command": "weir",
+      "args": []
+    }
+  }
+}
+```
+
+When weir starts it writes one line to stderr saying which mode it is in, for
+example `[weir] ready (any command except shells, ...)`. Most clients put that
+line in their MCP server log.
+
 ## Usage
 
 ```
@@ -488,6 +576,7 @@ redact them. Use `--log-dir off` for an environment where that is a problem.
 
 ```
 go build -o weir .
+go test ./...
 ```
 
 Weir has one dependency, [`mvdan.cc/sh/v3`](https://github.com/mvdan/sh) (BSD-3),
