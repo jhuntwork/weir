@@ -78,3 +78,17 @@ func TestRequestIDIsNotTakenFromTheArguments(t *testing.T) {
 		t.Fatalf("got id %q", id)
 	}
 }
+
+func TestInitializeNegotiatesTheProtocolVersion(t *testing.T) {
+	for asked, want := range map[string]string{
+		`{"protocolVersion":"2024-11-05"}`: "2024-11-05",
+		`{"protocolVersion":"2025-03-26"}`: "2025-03-26",
+		`{"protocolVersion":"2025-06-18"}`: "2025-06-18",
+		`{"protocolVersion":"2099-01-01"}`: protocolVersions[0],
+		`{}`:                               protocolVersions[0],
+	} {
+		if got := negotiateProtocol(json.RawMessage(asked)); got != want {
+			t.Errorf("asked %s, got %s, want %s", asked, got, want)
+		}
+	}
+}

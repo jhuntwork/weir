@@ -255,6 +255,26 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	return nil
 }
 
+// protocolVersions are the MCP revisions weir speaks, newest first. Tool
+// annotations, which weir sends, arrived in 2025-03-26.
+var protocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+// negotiateProtocol answers the version a client asks for when weir speaks it,
+// and otherwise the newest weir speaks, as the MCP lifecycle asks. The client
+// then decides whether it can go on.
+func negotiateProtocol(params json.RawMessage) string {
+	var p struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(params, &p)
+	for _, v := range protocolVersions {
+		if v == p.ProtocolVersion {
+			return v
+		}
+	}
+	return protocolVersions[0]
+}
+
 // busyMessage is the answer to a request that arrives when every slot is taken.
 var busyMessage = fmt.Sprintf("Weir is busy: %d requests are already running, so this one was not started. Nothing was run. Wait for one of them to return (a job_wait or a run finishing), or stop a job with job_cancel, then send it again.", maxInFlight)
 
@@ -277,7 +297,7 @@ func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
 	switch req.Method {
 	case "initialize":
 		s.writeResult(enc, req.ID, initializeResult{
-			ProtocolVersion: "2024-11-05",
+			ProtocolVersion: negotiateProtocol(req.Params),
 			Capabilities:    map[string]any{"tools": map[string]any{}},
 			ServerInfo:      serverInfo{Name: "weir", Version: s.version},
 			Instructions:    s.instructions(),
