@@ -29,11 +29,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	metrics, err := NewMetricsCollector(mCfg.Dir, mCfg.Retention)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[weir] metrics: %v\n", err)
-		os.Exit(1)
-	}
+	metrics := openMetrics(mCfg.Dir, mCfg.Retention)
 	defer func() {
 		if metrics != nil {
 			metrics.Close()
@@ -46,6 +42,17 @@ func main() {
 		fmt.Fprintf(os.Stderr, "[weir] error: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+// openMetrics sets up telemetry. It is bookkeeping, so a directory that cannot
+// be used switches it off with a warning and never stops weir from starting.
+func openMetrics(dir string, retention time.Duration) *MetricsCollector {
+	mc, err := NewMetricsCollector(dir, retention)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[weir] telemetry is off: %v\n", err)
+		return nil
+	}
+	return mc
 }
 
 type metricsConfig struct {

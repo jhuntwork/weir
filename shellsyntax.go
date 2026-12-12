@@ -13,6 +13,10 @@ import (
 type Refusal struct {
 	ID      string
 	Message string
+	// Logged is the command text that is safe to record in telemetry. Empty
+	// means the original text is. It differs when the command carries inline
+	// `NAME=value` assignments, whose values are often credentials.
+	Logged string
 }
 
 func (r *Refusal) Error() string { return r.Message }
@@ -72,7 +76,9 @@ func splitCommand(input string) ([]string, *Refusal) {
 
 func splitCall(r refuser, call *syntax.CallExpr) ([]string, *Refusal) {
 	if len(call.Assigns) > 0 {
-		return nil, r.assignment(call)
+		ref := r.assignment(call)
+		ref.Logged = r.redactAssignments(call)
+		return nil, ref
 	}
 	argv := make([]string, 0, len(call.Args))
 	for _, word := range call.Args {
@@ -110,9 +116,13 @@ func dynamicKind(word *syntax.Word) string {
 
 // refusedMetricsEvent records a command that was refused before it could run.
 func refusedMetricsEvent(args runArgs, ref *Refusal) MetricsEvent {
+	command := args.Command
+	if ref.Logged != "" {
+		command = ref.Logged
+	}
 	return MetricsEvent{
 		Tool:            "run",
-		Command:         args.Command,
+		Command:         command,
 		Cwd:             args.Cwd,
 		Env:             args.Env,
 		Filters:         args.Filters,

@@ -438,3 +438,23 @@ func suggestGrep(args []string, extended bool) (filterArg, string, bool) {
 	}
 	return filterArg{Type: typ, Expr: expr}, note, true
 }
+
+// redactAssignments returns the command text with the value of every inline
+// `NAME=value` replaced, so telemetry records the names and not the secrets.
+func (r refuser) redactAssignments(call *syntax.CallExpr) string {
+	type span struct{ start, end int }
+	var spans []span
+	for _, a := range call.Assigns {
+		if a.Value != nil {
+			spans = append(spans, span{int(a.Value.Pos().Offset()), int(a.Value.End().Offset())})
+		}
+	}
+	text := r.input
+	for i := len(spans) - 1; i >= 0; i-- { // last first, so earlier offsets stay valid
+		if spans[i].start < 0 || spans[i].end > len(text) || spans[i].start > spans[i].end {
+			continue
+		}
+		text = text[:spans[i].start] + "[redacted]" + text[spans[i].end:]
+	}
+	return text
+}

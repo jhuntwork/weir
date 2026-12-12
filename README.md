@@ -146,7 +146,13 @@ sizes it from free disk space.
 **--metrics-dir**, **--metrics-retention**: where weir records one JSON line per
 command attempt, including denied ones, and how long to keep them. Defaults to
 `$XDG_DATA_HOME/weir/metrics` (or `~/.local/share/weir/metrics`) and 30 days.
-The record includes the `env` values a caller passed.
+Each record holds the command text and arguments exactly as the caller sent
+them, so a credential passed as an argument (for example `--password`) is
+recorded. Values of `env` entries, and of inline `NAME=value` prefixes in
+refused commands, are replaced with `[redacted]`; the names are kept. Files are
+created with mode 0600, in a 0700 directory when weir creates it, and weir
+tightens its own existing metrics files to 0600. If the directory cannot be
+used, weir starts without telemetry and says so on stderr.
 
 ## Tools
 
