@@ -19,6 +19,7 @@ type runSpec struct {
 	Cwd        string
 	EnvNames   []string
 	TimeoutSec int
+	Filters    []Filter
 }
 
 // runHandle is one `run` registered with the job manager. It is registered
@@ -57,7 +58,7 @@ func (m *JobManager) beginRun(spec runSpec) (*runHandle, context.Context, error)
 		EffectScope: "local_process_tree", CreatedAt: now, StartedAt: &now, OwnerID: m.ownerID, Origin: "run",
 	}
 	r := &jobRuntime{
-		job: job, done: make(chan struct{}), cancel: cancel, isRun: true,
+		job: job, done: make(chan struct{}), cancel: cancel, isRun: true, filters: spec.Filters,
 		stdout: newJobLog(m.cfg.Jobs.LogBytes), stderr: newJobLog(m.cfg.Jobs.LogBytes),
 	}
 	m.jobs[id] = r
@@ -91,9 +92,17 @@ func (m *JobManager) setRunStep(h *runHandle, step, steps int, p *preparedRun) {
 	j := h.r.job
 	j.Step, j.Steps = step, steps
 	j.Command, j.Argv, j.Cwd, j.Env = p.basename, append([]string(nil), p.parts...), p.args.Cwd, envNames(p.args.Env)
+	h.r.filters = p.filters
 	if h.r.adopted {
 		_ = m.persistLocked(j)
 	}
+}
+
+// runFilters is the filters of the command a run is running now.
+func (m *JobManager) runFilters(h *runHandle) []Filter {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return h.r.filters
 }
 
 // cancel stops the command, as a client that gave up on the call would.

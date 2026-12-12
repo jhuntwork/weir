@@ -73,6 +73,7 @@ type jobRuntime struct {
 	// to disk, and kept after it finishes, if it outlives its soft wait.
 	isRun   bool
 	adopted bool
+	filters []Filter    // a run's filters, for the view shown when it is handed over
 	result  *ToolResult // what run returns for it, kept in memory for job_wait
 }
 

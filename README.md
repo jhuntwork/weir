@@ -498,10 +498,13 @@ starts, so `job_list` shows it from that moment, and the command belongs to the
 manager, not to the request. If it finishes inside the wait, the response is
 exactly what `run` always returned and nothing is written to disk. If not, the
 response says `Still running as job ID`, shows the last lines, and gives the
-`job_wait`, `job_logs` and `job_cancel` calls to follow it. `job_wait` with
-`job_wait` returns, once the job has finished, what `run` would have
-returned (`include_output: false` leaves it out). The job ends when it finishes, when it is cancelled, or when the weir
-session ends. A client that cancels the call during the wait stops the command;
+`job_wait`, `job_logs` and `job_cancel` calls to follow it. The last lines go
+through the call's filters, as the result will: `grep`, `grep_v` and `tail` work
+on the output so far, and `head` does while its start is still held. With
+`sort`, `uniq`, `wc` or `jq`, which need the whole output, no lines are shown
+and the response says why. `job_wait` returns, once the job has finished, what
+`run` would have returned (`include_output: false` leaves it out). The job ends
+when it finishes, when it is cancelled, or when the weir session ends. A client that cancels the call during the wait stops the command;
 after the hand-over the request is gone and cannot. If an identical command (same
 arguments and directory) is already running, the response names that job. Up to
 32 runs may be registered at once; one beyond that is refused before it starts.
