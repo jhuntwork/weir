@@ -146,18 +146,31 @@ func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, 
 		return v
 	}
 
+	// The output does not fit, so the agent will most likely ask for more. What
+	// it gets meanwhile is a digest of half the budget, not the whole of it: the
+	// budget is the ceiling for showing everything, and a long run of noise
+	// followed by a failure is what this case usually is. A small budget is a
+	// limit someone chose, so it is used as given.
+	digestLines, digestBytes := maxLines, maxBytes
+	if digestLines >= 20 {
+		digestLines /= 2
+	}
+	if digestBytes >= 2048 {
+		digestBytes /= 2
+	}
+
 	headLines, tailLines := len(entries), len(entries)
-	if maxLines > 0 {
-		headLines = maxLines / 3
+	if digestLines > 0 {
+		headLines = digestLines / 3
 		if headLines < 1 {
 			headLines = 1
 		}
-		tailLines = maxLines - headLines
+		tailLines = digestLines - headLines
 	}
 	headBytes, tailBytes := 0, 0
-	if maxBytes > 0 {
-		headBytes = maxBytes / 3
-		tailBytes = maxBytes - headBytes
+	if digestBytes > 0 {
+		headBytes = digestBytes / 3
+		tailBytes = digestBytes - headBytes
 	}
 
 	headEnd, used := 0, 0

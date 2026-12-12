@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -64,8 +65,16 @@ func TestRunPointsFollowUpAtTheOmittedRange(t *testing.T) {
 	if isErr {
 		t.Fatal(page)
 	}
-	if !strings.HasPrefix(page, "14\n15\n") {
-		t.Fatalf("range %q should start where the head ended: %.60q", rng, page)
+	// The range starts on the line after the last one the head showed.
+	beforeMarker, _, _ := strings.Cut(text, "[... ")
+	headLines := strings.Split(strings.TrimSpace(beforeMarker), "\n")
+	lastShown, err := strconv.Atoi(headLines[len(headLines)-1])
+	if err != nil {
+		t.Fatalf("the head should end on a numbered line: %q", beforeMarker)
+	}
+	want := strconv.Itoa(lastShown+1) + "\n" + strconv.Itoa(lastShown+2) + "\n"
+	if !strings.HasPrefix(page, want) {
+		t.Fatalf("range %q should start where the head ended (line %d): %.60q", rng, lastShown+1, page)
 	}
 }
 

@@ -256,11 +256,14 @@ line. A command that prints nothing stores nothing.
 
 **The response is bounded.** Unless `--max-lines` or `--max-bytes` is set, or the
 request passes `max_lines` or `max_bytes`, the budget is 100 lines or 6 KiB.
-Output that fits comes back whole. Output that does not fit comes back as:
+Output that fits comes back whole. Output that does not fit comes back as a digest
+of half the budget, because the agent is likely to ask for more anyway and the
+budget is the ceiling for showing everything (a budget under 20 lines or 2 KiB is
+used as given):
 
-- the first third of the budget,
+- the first third of the digest,
 - a marker with the exact `log_query` call for the omitted lines,
-- the rest of the budget from the end,
+- the rest of the digest from the end,
 - any stderr lines that fell in the omitted part, with their line numbers, and
 - the exit code.
 
