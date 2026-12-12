@@ -374,7 +374,7 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	}
 	cmd := exec.CommandContext(ctx, r.job.Argv[0], r.job.Argv[1:]...)
 	cmd.Dir = r.job.Cwd
-	configureProcessTree(cmd)
+	reaped := configureProcessTree(cmd)
 	cmd.Env = os.Environ()
 	for k, v := range r.env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -401,6 +401,7 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	m.mu.Unlock()
 
 	err := cmd.Wait()
+	reaped()
 	// Store the output before the job is marked finished, so anyone woken by
 	// the state change can already see the log id.
 	logID := finishJobLog(r.runlog, err)

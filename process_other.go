@@ -10,7 +10,7 @@ import (
 
 // Non-Unix platforms retain direct-child termination until an equivalent
 // process-tree primitive is implemented for that platform.
-func configureProcessTree(_ *exec.Cmd) {}
+func configureProcessTree(_ *exec.Cmd) (reaped func()) { return func() {} }
 
 func terminateProcessTree(cmd *exec.Cmd) error {
 	if cmd.Process == nil {
