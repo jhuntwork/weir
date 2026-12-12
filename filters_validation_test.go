@@ -138,8 +138,11 @@ func TestStageThatStopsReadingDoesNotBlockTheCommand(t *testing.T) {
 				requireJQ(t)
 			}
 			start := time.Now()
+			// 300,000 lines is about 2 MB, far more than a pipe buffer holds, so a
+			// stage that stopped reading would leave the command blocked. A larger
+			// count only makes the test slow under -race.
 			text, _ := call(t, s, "run", map[string]any{
-				"command": `sh -c 'seq 1 3000000'`,
+				"command": `sh -c 'seq 1 300000'`,
 				"cwd":     t.TempDir(),
 				"timeout": 20,
 				"filters": c.filters,
