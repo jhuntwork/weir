@@ -247,10 +247,15 @@ output exceeds the stream budget is stopped.
 ### log_query
 
 Reads part of a stored log by id, without rerunning the command. Arguments:
-`lines` (`"100-200"`, `"100-"` or `"100"`), `grep` with `context`, `filters`
-(the same as `run`), and `max_lines` / `max_bytes`. With `grep`, matching lines
-print as `N:text` and context lines as `N-text`, so the numbers can be used with
-`lines`. When a response stops at a limit it gives the call for the next page.
+`lines` (`"100-200"`, `"100-"` or `"100"`), `grep` with `context`, `stream`,
+`filters` (the same as `run`), and `max_lines` / `max_bytes`. With `grep`,
+matching lines print as `N:text` and context lines as `N-text`, so the numbers
+can be used with `lines`. `stream` is `stdout` or `stderr` (default both): it
+lets a `jq` or `grep` filter see one stream, and line numbers stay those of the
+whole log. A stdout line that itself begins with `[stderr] ` is indistinguishable
+from a stderr line. When a response stops at a limit it gives the call for the
+next page. If an id is gone, the error says to check what state the command left
+before running it again, not to rerun it.
 
 ### log_list
 
@@ -311,8 +316,11 @@ and written with mode 0600 in directories with mode 0700. Weir keeps them within
 a budget of 2% of the free space on the volume, between 64 MiB and 4 GiB, and
 removes the least valuable first: output that fit the response, then older and
 larger logs. Failed commands, recently read logs and small logs are kept longer.
-A log is never removed in its first 10 minutes, and the newest 20 per project
-are always kept. A project over its fair share of the budget is trimmed before
+A log is never removed in its first 10 minutes, counted from when the command
+finished and its log was written, not from when it started, and a log that is
+still being written is never removed, however long the command runs. The newest
+20 per project are always kept. A project over its fair share of the budget is
+trimmed before
 others, so one noisy project does not push out another's logs. A single log is
 capped at a quarter of the budget, and at most 16 MiB: past that it keeps its
 first and last part, with a marker for the gap.

@@ -79,7 +79,7 @@ type jobLog struct {
 
 func newJobLog(limit int) *jobLog {
 	head := limit / 2
-	return &jobLog{headLimit: head, tail: &tailRing{buf: make([]byte, limit-head)}}
+	return &jobLog{headLimit: head, tail: newTailRing(limit - head)}
 }
 
 func (l *jobLog) Write(p []byte) (int, error) {

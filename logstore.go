@@ -269,18 +269,41 @@ func (s *LogStore) Unref(id string) {
 
 // tailRing keeps the last len(buf) bytes written to it.
 type tailRing struct {
-	buf     []byte
+	buf     []byte // grows with the data, up to max
+	max     int
 	start   int
 	n       int
 	dropped int64
 }
 
+// newTailRing makes a ring that keeps the last max bytes. It allocates nothing
+// until data arrives, and only as much as arrives, so a log of five bytes costs
+// five bytes and not the limit.
+func newTailRing(max int) *tailRing {
+	if max < 0 {
+		max = 0
+	}
+	return &tailRing{max: max}
+}
+
 func (r *tailRing) write(p []byte) {
-	size := len(r.buf)
-	if size == 0 {
+	if r.max == 0 {
 		r.dropped += int64(len(p))
 		return
 	}
+	if len(r.buf) < r.max {
+		// Still filling: the data is contiguous from the start of buf.
+		if r.n+len(p) <= r.max {
+			r.buf = append(r.buf, p...)
+			r.n += len(p)
+			return
+		}
+		// This write wraps the ring, so allocate the rest now.
+		full := make([]byte, r.max)
+		copy(full, r.buf[:r.n])
+		r.buf = full
+	}
+	size := len(r.buf)
 	if len(p) >= size {
 		r.dropped += int64(r.n + len(p) - size)
 		copy(r.buf, p[len(p)-size:])
@@ -346,7 +369,7 @@ func (s *LogStore) Create(project, command string) (*LogWriter, error) {
 		tail = limit / 2
 	}
 
-	id, err := newLogID(dir)
+	id, err := newLogID(s.cfg.Root)
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +378,10 @@ func (s *LogStore) Create(project, command string) (*LogWriter, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Hold a lock for as long as the writer lives. The sweep skips locked temp
+	// files, so a command that runs for hours, in this weir or another, keeps its
+	// log however old the file looks. The kernel drops the lock if we die.
+	_, _ = tryLockExclusive(f)
 	now := s.env.Now().UTC()
 	return &LogWriter{
 		store:    s,
@@ -364,21 +391,46 @@ func (s *LogStore) Create(project, command string) (*LogWriter, error) {
 		file:     f,
 		gz:       gzip.NewWriter(f),
 		headLeft: head,
-		tail:     &tailRing{buf: make([]byte, tail)},
+		tail:     newTailRing(int(tail)),
 	}, nil
 }
 
-func newLogID(dir string) (string, error) {
-	for i := 0; i < 8; i++ {
-		var b [4]byte
-		if _, err := rand.Read(b[:]); err != nil {
+// randomLogID makes a candidate id. Tests replace it to force a collision.
+var randomLogID = func() (string, error) {
+	var b [4]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// newLogID returns an id that no project in the store uses. Lookup is by id
+// alone, so an id reused in another project would return the wrong output.
+func newLogID(root string) (string, error) {
+	projects, err := os.ReadDir(root)
+	if err != nil {
+		return "", err
+	}
+	taken := func(id string) bool {
+		for _, p := range projects {
+			if !p.IsDir() {
+				continue
+			}
+			for _, name := range []string{id + ".json", id + ".log.gz.tmp", id + ".log.gz"} {
+				if _, err := os.Stat(filepath.Join(root, p.Name(), name)); err == nil {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i := 0; i < 16; i++ {
+		id, err := randomLogID()
+		if err != nil {
 			return "", err
 		}
-		id := hex.EncodeToString(b[:])
-		if _, err := os.Stat(filepath.Join(dir, id+".json")); errors.Is(err, os.ErrNotExist) {
-			if _, err := os.Stat(filepath.Join(dir, id+".log.gz.tmp")); errors.Is(err, os.ErrNotExist) {
-				return id, nil
-			}
+		if !taken(id) {
+			return id, nil
 		}
 	}
 	return "", errors.New("could not allocate a unique log id")
@@ -455,6 +507,10 @@ func (w *LogWriter) Commit(exitCode int, failed, fitResponse bool) (*LogMeta, er
 		return nil, err
 	}
 	m := w.meta
+	// Retention counts from now, not from when the command started. A job that
+	// ran for hours is as new as any other log the moment it is committed.
+	committed := w.store.env.Now().UTC()
+	m.CreatedAt, m.LastAccess = committed, committed
 	m.ExitCode, m.Failed, m.FitResponse = exitCode, failed, fitResponse
 	m.RawBytes, m.StoredBytes, m.OmittedBytes = w.raw, info.Size(), w.tail.dropped
 
@@ -817,6 +873,11 @@ func (s *LogStore) removeStaleTmp(now time.Time) int {
 			if err != nil || now.Sub(info.ModTime()) < s.cfg.StaleTmp {
 				continue
 			}
+			// An old modification time proves nothing: a command can run for hours
+			// without writing. Only a file nobody holds locked is abandoned.
+			if strings.HasSuffix(name, ".tmp") && writerIsLive(filepath.Join(dir, name)) {
+				continue
+			}
 			if os.Remove(filepath.Join(dir, name)) == nil {
 				removed++
 			}
@@ -865,4 +926,18 @@ func (s *LogStore) keptReason(m *LogMeta, now time.Time) string {
 	default:
 		return "within budget"
 	}
+}
+
+// writerIsLive reports whether a process still holds a temp log open. The
+// writer locks the file for its whole life, and the kernel drops the lock if it
+// dies, so an unlocked file is abandoned. If the file cannot be opened to check,
+// it is left alone.
+func writerIsLive(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	free, err := tryLockExclusive(f)
+	return err != nil || !free
 }

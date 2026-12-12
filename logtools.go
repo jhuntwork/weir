@@ -172,17 +172,21 @@ Select with any combination of:
   grep    — a regular expression. Matching lines print as "N:text", context lines as "N-text".
             Use the numbers with lines to read around a match.
   context — lines of context around each grep match (0-50, default 0)
+  stream  — "stdout" or "stderr" instead of both, so a jq or grep filter sees one stream.
+            Line numbers stay those of the whole log.
   filters — the same output filters as run (grep, grep_v, head, tail, sort, uniq, wc, jq),
             applied after the selection above
   max_lines, max_bytes — response limits, as in run
 
 When a response stops at a limit, it says how to fetch the next page. Logs are kept for a
-limited time, longest for failed commands. If the id is gone, rerun the command.`,
+limited time, longest for failed commands. If the id is gone, check what state the
+command left before running it again.`,
 		InputSchema: objectSchema(map[string]any{
 			"id":        map[string]any{"type": "string", "description": "Log id from a run response."},
 			"lines":     map[string]any{"type": "string", "description": "Line range such as \"100-200\", \"100-\" or \"100\" (1-based)."},
 			"grep":      map[string]any{"type": "string", "description": "Regular expression to select matching lines."},
 			"context":   map[string]any{"type": "integer", "description": "Lines of context around each grep match (0-50)."},
+			"stream":    map[string]any{"type": "string", "enum": []string{"both", "stdout", "stderr"}, "description": "Select stdout or stderr only. Default both. Line numbers stay those of the whole log."},
 			"filters":   runFiltersSchema(),
 			"max_lines": map[string]any{"type": "integer", "description": "Maximum lines to return. 0 for unlimited."},
 			"max_bytes": map[string]any{"type": "integer", "description": "Maximum bytes to return. 0 for unlimited."},
@@ -221,6 +225,7 @@ func runFiltersSchema() map[string]any {
 type logQueryArgs struct {
 	ID       string      `json:"id"`
 	Lines    string      `json:"lines,omitempty"`
+	Stream   string      `json:"stream,omitempty"`
 	Grep     string      `json:"grep,omitempty"`
 	Context  *int        `json:"context,omitempty"`
 	Filters  []filterArg `json:"filters,omitempty"`
@@ -258,6 +263,10 @@ type lineSelection struct {
 	total     int
 	matched   int
 	streamCut bool
+	// numbers holds the stored-log line number of each line emitted when there is
+	// no grep, so a paging hint can continue from the right place even when a
+	// stream filter skipped lines in between.
+	numbers []int
 }
 
 type ctxLine struct {
@@ -267,8 +276,10 @@ type ctxLine struct {
 
 // selectLines reads a log once and returns the requested lines. Without a
 // pattern it returns lines start..end verbatim. With one it returns matches
-// and their context, numbered. total always counts every line in the log.
-func selectLines(data []byte, start, end int, re *regexp.Regexp, ctxN, limit int) (lineSelection, error) {
+// and their context, numbered. total always counts every line in the log, and
+// line numbers are those of the whole stored log whatever stream is selected.
+// stream is "", "both", "stdout" or "stderr".
+func selectLines(data []byte, start, end int, stream string, re *regexp.Regexp, ctxN, limit int) (lineSelection, error) {
 	var out bytes.Buffer
 	var sel lineSelection
 	emit := func(s string) {
@@ -293,7 +304,22 @@ func selectLines(data []byte, start, end int, re *regexp.Regexp, ctxN, limit int
 			continue
 		}
 		line := sc.Text()
+		isStderr := strings.HasPrefix(line, stderrPrefix)
+		switch stream {
+		case "stdout":
+			if isStderr {
+				continue
+			}
+		case "stderr":
+			if !isStderr {
+				continue
+			}
+			line = strings.TrimPrefix(line, stderrPrefix)
+		}
 		if re == nil {
+			if !sel.streamCut {
+				sel.numbers = append(sel.numbers, n)
+			}
 			emit(line + "\n")
 			continue
 		}
@@ -354,6 +380,11 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		}
 	}
 	var re *regexp.Regexp
+	switch args.Stream {
+	case "", "both", "stdout", "stderr":
+	default:
+		return errorResult(fmt.Sprintf("stream %q is not one of both, stdout, stderr", args.Stream))
+	}
 	if args.Grep != "" {
 		if re, err = regexp.Compile(args.Grep); err != nil {
 			return errorResult("grep: " + err.Error())
@@ -376,7 +407,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 	rc, meta, err := s.logs.Open(args.ID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errorResult(fmt.Sprintf("no log with id %q. It may have expired or been evicted; rerun the command, or use log_list to see what is stored.", args.ID))
+			return errorResult(fmt.Sprintf("no log with id %q. It may have expired or been evicted. If the command changed anything, check what state it left before running it again. Use log_list to see what is stored.", args.ID))
 		}
 		return errorResult("open log: " + err.Error())
 	}
@@ -386,7 +417,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		return errorResult(err.Error())
 	}
 
-	sel, err := selectLines(raw, start, end, re, ctxN, s.streamCap())
+	sel, err := selectLines(raw, start, end, args.Stream, re, ctxN, s.streamCap())
 	if err != nil {
 		return errorResult(err.Error())
 	}
@@ -454,6 +485,9 @@ func formatLogQuery(meta *LogMeta, args logQueryArgs, sel lineSelection, output 
 		if !grepped && !filtered {
 			shown := countLines(output)
 			next := start + shown
+			if shown > 0 && shown <= len(sel.numbers) {
+				next = sel.numbers[shown-1] + 1 // the line after the last one shown
+			}
 			if shown > 0 && next <= sel.total && (end == 0 || next <= end) {
 				last := next + shown - 1
 				if pageSize > 0 {
@@ -465,7 +499,11 @@ func formatLogQuery(meta *LogMeta, args logQueryArgs, sel lineSelection, output 
 				if end > 0 && last > end {
 					last = end
 				}
-				fmt.Fprintf(&b, "next: log_query {\"id\":%q,\"lines\":\"%d-%d\"}\n", meta.ID, next, last)
+				stream := ""
+				if args.Stream == "stdout" || args.Stream == "stderr" {
+					stream = fmt.Sprintf(",\"stream\":%q", args.Stream)
+				}
+				fmt.Fprintf(&b, "next: log_query {\"id\":%q%s,\"lines\":\"%d-%d\"}\n", meta.ID, stream, next, last)
 			}
 		} else {
 			b.WriteString("truncated: narrow the query or raise max_lines\n")
