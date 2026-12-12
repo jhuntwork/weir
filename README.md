@@ -54,7 +54,7 @@ deny the shell and give the agent weir.
 ## Usage
 
 ```
-weir --run-allow cmd1,cmd2,... [--find-deny /path1,/path2,...] [--timeout 60] [--max-lines 1000]
+weir --run-allow cmd1,cmd2,... [--find-deny /path1,/path2,...] [--timeout 0] [--wait 20] [--max-lines 1000]
 ```
 
 **--run-allow** (required): comma-separated list of command basenames to
@@ -125,12 +125,13 @@ searching from the project directory.
 the hardcoded rules, which refuse `/`, `/proc`, `/sys` and `/dev`. A path is
 matched exactly, so denying `/home/me` does not deny `/home/me/project`.
 
-**--timeout**: default command timeout in seconds. 0 means unlimited.
-Defaults to 60.
+**--timeout**: default command timeout in seconds. 0, the default, means no
+limit: a command is never stopped for taking long unless you set this or pass
+`timeout` on the call. A slow command is handed over to a job instead (see
+[Slow commands](#slow-commands)).
 
 **--wait**: how many seconds `run` waits for a command before handing it over to
-a job that keeps running. 0 (the default for now) waits for the command to
-finish. See [Slow commands](#slow-commands).
+a job that keeps running. Defaults to 20. 0 waits for the command to finish.
 
 **--max-lines**: maximum output lines returned from a command. 0 means
 unlimited. Defaults to 1000. Can be overridden per request via `max_lines`.
@@ -186,8 +187,8 @@ without touching its job, and sends no response, as the spec asks.
 Executes an allowed command. Supports per-command environment variables,
 per-request timeout overrides, and output limits. `cwd` sets the working
 directory and defaults to the directory weir was started in. A `run` that reaches
-its timeout is stopped, and the response gives the `job_start` call that runs the
-same command with no time limit.
+an explicit `timeout` is stopped, and the response gives the `job_start` call that
+runs the same command with no time limit.
 
 Output can be post-processed through a chain of filters applied left-to-right:
 
@@ -261,9 +262,9 @@ output exceeds the stream budget is stopped.
 
 ### Slow commands
 
-With `--wait N` (seconds), `run` hands a command that is still going after N
-seconds over to a job instead of leaving the caller blocked, and never stops it
-for taking long. A `run` is registered with the job manager before its process
+With the soft wait (`--wait`, 20 seconds by default), `run` hands a command that
+is still going over to a job instead of leaving the caller blocked, and never
+stops it for taking long. A `run` is registered with the job manager before its process
 starts, so `job_list` shows it from that moment, and the command belongs to the
 manager, not to the request. If it finishes inside the wait, the response is
 exactly what `run` always returned and nothing is written to disk. If not, the
@@ -309,10 +310,12 @@ the allowlist. `path` is required.
 ### jobs
 
 `job_start` launches an inspectable server-lifetime process through the same
-restricted command surface as `run`. Use it for anything that may run longer
-than a normal call: a build, a test suite, an apply. It returns a job id at once
-and does not block. A job is stopped after `--timeout` unless `timeout` is given:
-omit it to inherit that default, pass `0` for no time limit, or a number of
+restricted command surface as `run`. Use it to start something you do not want
+to wait for at all, such as a dev server or a build you will check later: it
+returns a job id at once and does not block. A slow `run` becomes a job by itself,
+so `job_start` is not needed just because a command is slow. A job has no time
+limit unless `--timeout` is set or `timeout` is given: omit it to inherit that
+default, pass `0` for no time limit, or a number of
 seconds. A negative value is rejected. Jobs run until they finish, are
 cancelled, or the weir session ends. Jobs that have not started when weir shuts
 down are cancelled, never started. Several weir processes may share one jobs

@@ -52,6 +52,13 @@ budget, you get the start and the end (failures are usually at the end), the std
 that fell in between, and an exact log_query call for the omitted lines. Fetch what you need
 with log_query instead of rerunning the command.`
 	}
+	if wait := s.config.Defaults.SoftWait; wait > 0 {
+		description += fmt.Sprintf(`
+
+A command that is still running after %gs keeps running as a job. The response says so and
+gives the job_wait, job_logs and job_cancel calls to follow it. It is not stopped for taking
+long; only a timeout you set stops it.`, wait.Seconds())
+	}
 
 	s.register(Tool{
 		Name:        "run",
@@ -93,7 +100,7 @@ with log_query instead of rerunning the command.`
 				},
 				"timeout": map[string]any{
 					"type":        "number",
-					"description": "Timeout in seconds. 0 for unlimited. Omit to use the configured default.",
+					"description": "Seconds before the command is stopped. Omit for no limit (weir's default). 0 also means no limit.",
 				},
 				"max_lines": map[string]any{
 					"type":        "integer",

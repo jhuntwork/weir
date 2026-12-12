@@ -285,6 +285,14 @@ log, file cleanup. (2) Runs registered and adoptable behind `--wait`, off by
 default. (3) Turn the soft wait on, drop the default timeout, add `include_output`,
 update the instructions and README, in one commit.
 
+**Phase 1 (done).** All three steps shipped. A slow `run` is handed over to a job
+after `--wait` (20 s by default) and is never stopped for taking long; the default
+timeout is none; `job_wait` takes `include_output`; the instructions and tool
+descriptions say so. Known limits: a run that finishes inside the wait and whose
+response the client has already given up on is not listed afterwards (the wait is
+shorter than common client timeouts for that reason); at most 32 runs may be
+registered at once.
+
 **Phase 2.** Translate only the forms telemetry shows are refused most and that
 match `/bin/sh` exactly; `find` defaults; README `jq` snippets; delete
 `Ref`/`Unref`.

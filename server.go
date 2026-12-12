@@ -71,7 +71,8 @@ func (s *Server) instructions() string {
 		lines = append(lines, "- Every run's full output is stored. When a response says output was left out, read the part you need with log_query (lines, grep, context, filters). Do not run the command again to see more.")
 	}
 	lines = append(lines,
-		"- For anything that may take more than a minute, use job_start (timeout 0 for no limit), then job_wait and job_logs.",
+		"- A run that is still going after about 20 seconds keeps running as a job. The response gives the calls to follow it (job_wait, job_logs, job_cancel), and it is never stopped for taking long.",
+		"- To start something and not wait for it at all, use job_start.",
 		"- Search from the project directory with find or rg, not from / or your home directory.")
 	return strings.Join(lines, "\n")
 }

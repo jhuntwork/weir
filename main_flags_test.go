@@ -3,6 +3,7 @@ package main
 import (
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestParseArgsLogDefaultsToTheUserStateDirectory(t *testing.T) {
@@ -80,5 +81,39 @@ func TestParseArgsNoViewBudgetWithoutLogging(t *testing.T) {
 	}
 	if cfg.Defaults.ViewLines != 0 || cfg.Defaults.ViewBytes != 0 {
 		t.Fatal("a small budget needs a log behind it")
+	}
+}
+
+// A slow command must not die by default. Weir hands it over to a job instead.
+func TestParseArgsDefaultsNeverKillASlowCommand(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--run-allow", "sh"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.Timeout != 0 {
+		t.Errorf("default timeout = %d, want 0 (no limit)", cfg.Defaults.Timeout)
+	}
+	if cfg.Defaults.SoftWait != 20*time.Second {
+		t.Errorf("default soft wait = %s, want 20s", cfg.Defaults.SoftWait)
+	}
+}
+
+func TestParseArgsWaitAndTimeoutFlags(t *testing.T) {
+	cfg, _, err := parseArgs([]string{"--run-allow", "sh", "--wait", "5", "--timeout", "30"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Defaults.SoftWait != 5*time.Second || cfg.Defaults.Timeout != 30 {
+		t.Fatalf("wait=%s timeout=%d", cfg.Defaults.SoftWait, cfg.Defaults.Timeout)
+	}
+	off, _, err := parseArgs([]string{"--run-allow", "sh", "--wait", "0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.Defaults.SoftWait != 0 {
+		t.Fatalf("--wait 0 should turn the hand-over off, got %s", off.Defaults.SoftWait)
+	}
+	if _, _, err := parseArgs([]string{"--run-allow", "sh", "--wait", "-1"}); err == nil {
+		t.Fatal("a negative wait should be rejected")
 	}
 }

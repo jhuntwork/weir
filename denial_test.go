@@ -134,7 +134,7 @@ func TestInitializeCarriesInstructions(t *testing.T) {
 	if len(first) > 160 {
 		t.Errorf("clients use the first line as a summary, so keep it short (%d bytes): %s", len(first), first)
 	}
-	for _, want := range []string{"without a shell", "filters", "log_query", "job_start", "job_wait"} {
+	for _, want := range []string{"without a shell", "filters", "log_query", "job_start", "job_wait", "keeps running as a job"} {
 		if !strings.Contains(instr, want) {
 			t.Errorf("instructions should mention %q:\n%s", want, instr)
 		}

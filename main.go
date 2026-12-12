@@ -19,13 +19,16 @@ const (
 	// Default response budget for run when a log backs the rest of the output.
 	defaultViewLines = 40
 	defaultViewBytes = 4096
+
+	// How long run waits before handing a command over to a job.
+	defaultSoftWait = 20 * time.Second
 )
 
 func main() {
 	cfg, mCfg, err := loadFromArgs()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] %v\n", err)
-		fmt.Fprintf(os.Stderr, "usage: weir --run-allow cmd1,cmd2,cmd3 [--timeout 60] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
+		fmt.Fprintf(os.Stderr, "usage: weir --run-allow cmd1,cmd2,cmd3 [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
 		os.Exit(1)
 	}
 
@@ -108,8 +111,8 @@ func loadFromArgs() (*Config, *metricsConfig, error) {
 func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	var allowList string
 	var findDenyPaths string
-	timeout := 60
-	softWait := time.Duration(0)
+	timeout := 0 // no limit: a slow command is handed over to a job, never killed
+	softWait := defaultSoftWait
 	maxLines := 1000
 	maxBytes := defaultMaxOutputBytes
 	maxStreamBytes := defaultMaxStreamBytes
