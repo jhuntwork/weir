@@ -246,8 +246,44 @@ telemetry with `env` values redacted. Libraries: `mvdan.cc/sh/v3` for parsing
    end, no response exceeds the wire limit and none loses its log reference, and
    `log_query` returns a page (200 lines or 32 KiB) by default.
 
-**Phase 1.** Job records stop embedding output; execution core; soft wait with
-adoption, and `run`'s default kill dropped in the same commit.
+**Phase 1 (design, then build).** A slow `run` is never killed and never loses its
+handle.
+
+*Design.*
+- **Registration before spawn.** `run` registers with the job manager, in memory
+  and in state `running` with origin `run`, before its process starts. It shows in
+  `job_list` from that moment. A `run` that finishes inside its wait is dropped
+  from the registry and never written to disk.
+- **Execution outlives the request.** The command runs in a goroutine owned by the
+  manager, with a context that does not come from the request. The existing
+  pipeline is reused unchanged: filters, stderr budget, drain, stored log.
+- **Soft wait.** The handler waits up to `--wait` seconds (default 20, 0 turns it
+  off and blocks as before). Finished: the response is exactly what `run` returned
+  before. Not finished: the run is adopted. Its record is written, and the response
+  says it is still running as job X, shows the last lines, and gives the exact
+  `job_wait`, `job_logs` and `job_cancel` calls. A client cancellation during the
+  wait still kills the command; after adoption the request is gone and cannot.
+- **Timeout.** Default none (`--timeout 0`), as decided. An explicit `timeout` is
+  honored, inside or after the wait.
+- **Output ownership.** Job records never embed output. The stored log holds it
+  (`log_id`), the live tail is a memory ring, and a finished job's `job_logs`
+  reads the stored log. With stored output off, output stays in memory for the
+  life of the process and is not written to disk, which fixes `--log-dir off`
+  leaking through job files.
+- **`job_wait` with `include_output: true`** returns the bounded output once the
+  job is terminal: for an adopted run, the response `run` would have given.
+- **Limits.** At most 16 adopted runs at once; beyond that `run` refuses before
+  spawning. Matching running jobs (same command, same directory) are mentioned
+  inside the "still running" response, nowhere else.
+- **Shutdown.** Every running job, adopted runs included, is cancelled. The
+  "still running" message says jobs end when the weir session ends.
+- **Job file cleanup.** Expired summaries are kept for one more retention period,
+  then the file and the entry are removed, at startup and every five minutes.
+
+*Build order.* (1) Job records stop embedding output, `job_logs` reads the stored
+log, file cleanup. (2) Runs registered and adoptable behind `--wait`, off by
+default. (3) Turn the soft wait on, drop the default timeout, add `include_output`,
+update the instructions and README, in one commit.
 
 **Phase 2.** Translate only the forms telemetry shows are refused most and that
 match `/bin/sh` exactly; `find` defaults; README `jq` snippets; delete
