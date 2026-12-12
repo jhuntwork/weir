@@ -167,7 +167,15 @@ used, weir starts without telemetry and says so on stderr.
 
 Tools that can block (`run`, `find`, `job_wait`, `job_cancel`, `log_query`) are
 served concurrently, so a long `job_wait` does not delay a `job_cancel`. Other
-requests are handled in the order they arrive.
+requests are handled in the order they arrive. At most 16 of them run at once.
+A request beyond that is answered immediately with a "busy" error and nothing
+runs, so the reader is never stuck and a quick request, or end of input, is
+never held up behind a long wait. `job_cancel` has its own reserved capacity, so
+it gets through even when every other slot is taken.
+
+A client can cancel a request it has sent (MCP `notifications/cancelled`). Weir
+stops the work, which kills the command a `run` started, or ends a `job_wait`
+without touching its job, and sends no response, as the spec asks.
 
 ### run
 

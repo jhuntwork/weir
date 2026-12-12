@@ -166,6 +166,8 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	}
 	var inFlight sync.WaitGroup
 	slots := make(chan struct{}, maxInFlight)
+	cancelSlots := make(chan struct{}, maxCancelsInFlight)
+	pending := newInflight()
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -179,13 +181,36 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 			continue
 		}
 
-		if s.runsAsync(&req) {
-			slots <- struct{}{}
+		if req.Method == "notifications/cancelled" {
+			pending.cancelFromNotification(req.Params)
+			continue
+		}
+
+		if tool, async := s.asyncTool(&req); async {
+			// The reader never waits for a slot: a full house is answered at
+			// once, so a cancel, a quick request, or end of input is never stuck
+			// behind a long wait.
+			sem := slots
+			if tool == "job_cancel" {
+				sem = cancelSlots
+			}
+			select {
+			case sem <- struct{}{}:
+			default:
+				s.writeResult(enc, req.ID, errorResult(busyMessage))
+				continue
+			}
+			reqCtx, cancelReq := context.WithCancel(reqCtx)
+			gate := &cancelGate{inner: out}
+			key := requestKey(req.ID)
+			pending.add(key, flight{cancel: cancelReq, gate: gate})
 			inFlight.Add(1)
 			go func() {
 				defer inFlight.Done()
-				defer func() { <-slots }()
-				s.handle(reqCtx, enc, &req)
+				defer func() { <-sem }()
+				defer pending.remove(key)
+				defer cancelReq()
+				s.handle(reqCtx, json.NewEncoder(gate), &req)
 			}()
 			continue
 		}
@@ -213,18 +238,22 @@ func (s *Server) serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	return nil
 }
 
-// runsAsync reports whether a request is a tools/call for a tool that may block.
-func (s *Server) runsAsync(req *request) bool {
+// busyMessage is the answer to a request that arrives when every slot is taken.
+var busyMessage = fmt.Sprintf("Weir is busy: %d requests are already running, so this one was not started. Nothing was run. Wait for one of them to return (a job_wait or a run finishing), or stop a job with job_cancel, then send it again.", maxInFlight)
+
+// asyncTool reports whether a request is a tools/call for a tool that may block,
+// and which tool it is.
+func (s *Server) asyncTool(req *request) (string, bool) {
 	if req.Method != "tools/call" {
-		return false
+		return "", false
 	}
 	var p struct {
 		Name string `json:"name"`
 	}
 	if err := json.Unmarshal(req.Params, &p); err != nil {
-		return false
+		return "", false
 	}
-	return asyncTools[p.Name]
+	return p.Name, asyncTools[p.Name]
 }
 
 func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
