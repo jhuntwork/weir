@@ -214,7 +214,7 @@ func TestRefusalIsRecordedInTelemetryWithItsID(t *testing.T) {
 		Jobs:     JobConfig{Dir: t.TempDir(), MaxConcurrent: 1, LogBytes: 1024},
 	}
 	s := NewServer(cfg, "test", mc)
-	call(t, s, "run", map[string]any{"command": "ls | head -n 1"})
+	call(t, s, "run", map[string]any{"command": "ls | awk '{print}'"})
 	mc.Close()
 	files, _ := filepath.Glob(filepath.Join(dir, "*"))
 	if len(files) == 0 {

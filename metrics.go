@@ -25,6 +25,7 @@ type MetricsEvent struct {
 	RequestedMaxLines *int              `json:"requested_max_lines,omitempty"`
 	RequestedMaxBytes *int              `json:"requested_max_bytes,omitempty"`
 	RejectionReason   string            `json:"rejection_reason,omitempty"`
+	Translated        []string          `json:"translated,omitempty"` // shell habits turned into options
 	Allowed           bool              `json:"allowed"`
 	Filters           []filterArg       `json:"filters,omitempty"`
 	ExitCode          *int              `json:"exit_code,omitempty"`

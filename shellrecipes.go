@@ -24,6 +24,8 @@ type suggestion struct {
 	Env     map[string]string `json:"env,omitempty"`
 	Filters []filterArg       `json:"filters,omitempty"`
 	Timeout *int              `json:"timeout,omitempty"`
+	// MergeStderr is shown after the other options, so a call reads naturally.
+	MergeStderr bool `json:"merge_stderr,omitempty"`
 }
 
 func callText(tool string, s suggestion) string {
@@ -377,6 +379,10 @@ var countFlagPattern = regexp.MustCompile(`^-n?([0-9]+)$`)
 // countFlag reads head and tail counts: none (10), -N, -nN or -n N.
 func countFlag(args []string) (int, bool) {
 	valid := func(s string) (int, bool) {
+		// Digits only. A sign changes the meaning: `tail -n +2` is "from line 2".
+		if s == "" || strings.Trim(s, "0123456789") != "" {
+			return 0, false
+		}
 		n, err := strconv.Atoi(s)
 		return n, err == nil && n > 0 && n <= 1_000_000
 	}

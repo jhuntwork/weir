@@ -81,17 +81,38 @@ against the list. Use the canonical form `command subcommand [args...]`; flags
 before the subcommand are unsupported. If it does not match, the request is
 denied with the allowed subcommands and a Swamp-first handoff.
 
-`run` and `job_start` do not use a shell. A command string is parsed the way
-`sh` reads it, so quotes and escapes mean what you expect (`"\d+"` keeps its
-backslash, `""` is an empty argument, `'a|b'` is one word), but only a single
-plain command is accepted. Pipes, `&&`, `||`, `;`, redirects, `&`, `$(...)`,
-`$VAR`, `NAME=value` prefixes, `cd` and compound commands are **refused before
-anything runs**, because passing them to the program as literal arguments does
-real damage (`mkdir -p out && cd out` would create directories named `&&` and
-`cd`). Each refusal names the construct and gives the call that works:
-`filters` for pipe stages, `cwd` for `cd`, `env` for assignments, `job_start`
-for `&`. Nothing is expanded: `~`, unquoted globs and `{a,b}` are passed as
-written.
+`run` and `job_start` do not use a shell, and a language is the better tool for
+what a shell is used for: a loop, a condition, parsing, JSON. Allow an
+interpreter (`python3`, for example) and use it, with the script in `stdin` or
+after `-c`. A command string is parsed the way `sh` reads it, so quotes and
+escapes mean what you expect (`"\d+"` keeps its backslash, `""` is an empty
+argument, `'a|b'` is one word).
+
+The habits that map **exactly** onto a weir option are translated and run, and
+the response says what they became (`translated: ran as run {...}`), so the
+structured form is learned from use. Translated, with the output the shell
+would give:
+
+| Written | Becomes |
+|---|---|
+| `cd DIR && cmd` | `cwd` |
+| `NAME=value cmd` | `env` |
+| `git -C DIR cmd` | `cwd` (and `git --no-pager` loses the flag) |
+| `cmd 2>&1` | `merge_stderr` |
+| `cmd <<'EOF' ... EOF`, `cmd <<< text` | `stdin` |
+| `cmd \| head`, `tail`, `wc -l` | filters |
+| `cmd \| grep [-i] [-v] [-F] PATTERN` | a `grep` filter, when the pattern means the same in both regex dialects |
+
+The exit code of a translated pipeline is the command's own, not the last stage's.
+`sort` and `uniq` are not translated: `sort -n` breaks ties by comparing whole
+lines, and plain `sort` follows the locale, so the result would not be the same.
+
+Everything else that needs a shell (`;`, `&&` between commands, `||`, redirects
+to files, `$(...)`, `$VAR`, a pipe into `awk` or `sort`, compound commands) is
+**refused before anything runs**, because passing those to the program as literal
+arguments does real damage (`mkdir -p out && cd out` would create directories
+named `&&` and `cd`). Each refusal names the construct and gives the call that
+works. Nothing is expanded: `~`, unquoted globs and `{a,b}` are passed as written.
 
 ### Denied-operation handoff
 

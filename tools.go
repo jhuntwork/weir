@@ -249,15 +249,31 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		return errorResult("max_bytes must be non-negative")
 	}
 
-	// Parse command string into binary + args. Shell syntax is refused before
-	// anything runs.
-	parts, ref := splitCommand(args.Command)
+	// Read the command string. Shell habits that weir can reproduce exactly become
+	// options; the rest is refused before anything runs, with the call that works.
+	plan, ref := planCommand(args.Command)
 	if ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
 		return errorResult(ref.Message)
 	}
+	parts := plan.Argv
 	if len(parts) == 0 {
 		return errorResult("empty command")
+	}
+	if len(plan.Translated) > 0 {
+		if plan.Stdin != "" && args.Stdin != "" {
+			return errorResult("the command has a here-document and the call also has stdin: give the input once. Nothing was run.")
+		}
+		// From here the call is the structured one the command string amounted to.
+		// The original text is not kept: it may carry NAME=value secrets.
+		args.Command = quoteArgv(plan.Argv)
+		args.Cwd = joinDir(args.Cwd, plan.Cwd)
+		args.Env = mergeEnv(args.Env, plan.Env)
+		args.Filters = append(append([]filterArg(nil), plan.Filters...), args.Filters...)
+		args.MergeStderr = args.MergeStderr || plan.MergeStderr
+		if plan.Stdin != "" {
+			args.Stdin = plan.Stdin
+		}
 	}
 
 	basename := filepath.Base(parts[0])
@@ -352,7 +368,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		start := time.Now()
 		result, execErr := executeWithSinks(execCtx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
 		response, logInfo := s.finishRun(finishedRun{
-			args: args, basename: basename, parts: parts, filters: filters, log: rl,
+			args: args, basename: basename, parts: parts, filters: filters, log: rl, plan: plan,
 			result: result, err: execErr, duration: time.Since(start), maxLines: maxLines, maxBytes: maxBytes,
 		})
 		handle.finish(response, result, execErr, logInfo)
@@ -366,6 +382,7 @@ type finishedRun struct {
 	basename string
 	parts    []string
 	filters  []Filter
+	plan     *Plan
 	log      *runLog
 	result   *RunResult
 	err      error
@@ -392,6 +409,9 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 		return errorResult(err.Error() + logInfo.errorSuffix()), logInfo
 	}
 	result.Log = logInfo
+	if f.plan != nil && len(f.plan.Translated) > 0 {
+		result.Translation = "ran as " + f.plan.equivalentCall() + ". Pass them like that next time. The exit code is the command's own, not the last stage's."
+	}
 	// Output over budget is read from the stored log, so stdout and stderr share
 	// one bounded view in the order they were written. Large stderr alone counts.
 	if logInfo != nil && len(f.filters) == 0 && (result.Truncated || stderrOver) {
@@ -415,6 +435,9 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	event := runMetricsEvent(args, f.basename, f.parts)
 	event.Allowed = true
 	event.ExitCode = &exitCode
+	if f.plan != nil {
+		event.Translated = f.plan.Translated
+	}
 	event.DurationMs = durationMs
 	event.OutputLinesPre = outputLines
 	event.OutputLinesPost = outputLines // same if no filters changed line count at this level
@@ -625,6 +648,9 @@ func formatResult(r *RunResult) string {
 		}
 	}
 	meta = append(meta, r.ViewNotes...)
+	if r.Translation != "" {
+		meta = append(meta, "translated: "+r.Translation)
+	}
 	if r.Hint != "" {
 		meta = append(meta, r.Hint)
 	}

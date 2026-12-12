@@ -277,10 +277,19 @@ func ownerIsAlive(root, ownerID string) bool {
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
 
 func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout *int, attribution string) (*Job, error) {
-	parts, ref := splitCommand(command)
+	plan, ref := planCommand(command)
 	if ref != nil {
 		return nil, ref
 	}
+	if len(plan.Filters) > 0 {
+		return nil, &Refusal{ID: "shell.pipe", Message: "Not run: job_start does not filter output. Start the job as it is, then read it with job_logs, or search it with log_query (grep, lines, filters). To filter the output of a command you wait for, use run with filters."}
+	}
+	if plan.Stdin != "" {
+		return nil, &Refusal{ID: "shell.redirect", Message: "Not run: job_start cannot give a command input. Use run with stdin for that."}
+	}
+	parts := plan.Argv
+	cwd = joinDir(cwd, plan.Cwd)
+	env = mergeEnv(env, plan.Env)
 	if len(parts) == 0 {
 		return nil, errors.New("empty command")
 	}

@@ -107,31 +107,67 @@ func TestMetricsRedactsEnvValuesButKeepsNames(t *testing.T) {
 	}
 }
 
-// `NAME=secret cmd` is an env assignment written inline. It is refused, and the
-// refusal must not record the value either.
-func TestRefusedAssignmentIsRecordedWithoutItsValue(t *testing.T) {
+// `NAME=secret cmd` is an env assignment written inline. Weir runs it as the
+// env option, and telemetry must not record the value, or the original text.
+func TestInlineAssignmentValuesNeverReachTelemetry(t *testing.T) {
 	dir := t.TempDir()
 	mc, err := NewMetricsCollector(dir, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg := &Config{
-		Commands: map[string]CommandConfig{"make": {}},
+		Commands: map[string]CommandConfig{"echo": {}},
 		Defaults: DefaultConfig{Timeout: 10, MaxOutputLines: 100, MaxOutputBytes: 1 << 20, MaxStreamBytes: 1 << 20},
 		Jobs:     JobConfig{Dir: t.TempDir(), MaxConcurrent: 1, LogBytes: 1024},
 	}
 	s := NewServer(cfg, "test", mc)
-	text, isErr := call(t, s, "run", map[string]any{"command": `API_KEY=hunter2 TOKEN="a b c" make test`})
-	if !isErr || !strings.Contains(text, `"API_KEY":"hunter2"`) {
-		t.Fatalf("the caller still gets the corrected call: %q", text)
+	text, isErr := call(t, s, "run", map[string]any{"command": `API_KEY=hunter2 TOKEN="a b c" echo hi`, "cwd": t.TempDir()})
+	if isErr || !strings.HasPrefix(text, "hi\n") {
+		t.Fatalf("the command should have run: isErr=%v %q", isErr, text)
 	}
 	mc.Close()
 	got := readMetrics(t, dir)
 	if strings.Contains(got, "hunter2") || strings.Contains(got, "a b c") {
 		t.Fatalf("an inline assignment value reached the metrics file: %s", got)
 	}
-	if !strings.Contains(got, "API_KEY=[redacted]") || !strings.Contains(got, "make test") {
-		t.Fatalf("the record should keep the names and the command: %s", got)
+	for _, want := range []string{"API_KEY", "TOKEN", "[redacted]", `"command":"echo hi"`, `"translated":["env","env"]`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the record should contain %q: %s", want, got)
+		}
+	}
+}
+
+// A command that is refused is recorded too, and any value assigned inline in it,
+// wherever it sits, must be left out.
+func TestRefusedCommandsNeverRecordInlineAssignmentValues(t *testing.T) {
+	dir := t.TempDir()
+	mc, err := NewMetricsCollector(dir, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{
+		Commands: map[string]CommandConfig{"echo": {}},
+		Defaults: DefaultConfig{Timeout: 10, MaxOutputLines: 100, MaxOutputBytes: 1 << 20, MaxStreamBytes: 1 << 20},
+		Jobs:     JobConfig{Dir: t.TempDir(), MaxConcurrent: 1, LogBytes: 1024},
+	}
+	s := NewServer(cfg, "test", mc)
+	for _, command := range []string{
+		"TOKEN=hunter2 echo hi | awk '{print}'",
+		"TOKEN=hunter2 echo hi; echo done",
+		"echo start && TOKEN=hunter2 echo hi",
+		"TOKEN=hunter2 echo hi > out.txt",
+	} {
+		if _, isErr := call(t, s, "run", map[string]any{"command": command}); !isErr {
+			t.Fatalf("%q should have been refused", command)
+		}
+	}
+	mc.Close()
+	got := readMetrics(t, dir)
+	if strings.Contains(got, "hunter2") {
+		t.Fatalf("an inline assignment value reached the metrics file: %s", got)
+	}
+	if strings.Count(got, "TOKEN=[redacted]") < 4 {
+		t.Fatalf("the names should be kept: %s", got)
 	}
 }
 

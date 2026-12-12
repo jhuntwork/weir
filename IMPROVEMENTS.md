@@ -213,6 +213,16 @@ running jobs inside the "still running" response only; keep command text in
 telemetry with `env` values redacted. Libraries: `mvdan.cc/sh/v3` for parsing
 (first dependency); gojq and the Go MCP SDK deferred; stay with Go.
 
+**Update, after Phase 1.** The "refuse first, translate later" decision was
+reversed once it was clear that a weir that refuses an agent's first call is a
+worse bash for that call, and that the point is to be a better tool than a shell,
+not a stricter one. Habits that map exactly onto an option are now translated
+and reported (`cd`, `NAME=value`, `git -C`, `2>&1`, here-documents, and pipes into
+`head`, `tail`, `wc -l` and `grep`); each is checked against a real `sh`. Allowing
+an interpreter such as `python3` is the other half: weir removes the shell, not
+the ability to write a loop. `sort` and `uniq` stay refused because they are not
+exactly reproducible.
+
 **Phase 0a (done).**
 1. Command strings parsed with a POSIX parser; quoting matches `/bin/sh`
    (tested word for word). Shell syntax refused before anything runs.
