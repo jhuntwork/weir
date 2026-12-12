@@ -47,7 +47,7 @@ func newRunLog(store *LogStore, project, command string) *runLog {
 }
 
 func (l *runLog) sinks() execSinks {
-	return execSinks{Stdout: writerFunc(l.writeStdout), Stderr: writerFunc(l.writeStderr)}
+	return execSinks{Stdout: writerFunc(l.writeStdout), Stderr: writerFunc(l.writeStderr), Durable: true}
 }
 
 type writerFunc func([]byte) (int, error)

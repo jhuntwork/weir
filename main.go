@@ -109,6 +109,7 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 	var allowList string
 	var findDenyPaths string
 	timeout := 60
+	softWait := time.Duration(0)
 	maxLines := 1000
 	maxBytes := defaultMaxOutputBytes
 	maxStreamBytes := defaultMaxStreamBytes
@@ -142,7 +143,7 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 				return nil, nil, err
 			}
 			findDenyPaths = value
-		case "--timeout", "--max-lines", "--max-bytes", "--max-stream-bytes", "--max-find-results", "--log-budget":
+		case "--timeout", "--max-lines", "--max-bytes", "--max-stream-bytes", "--max-find-results", "--log-budget", "--wait":
 			value, err := next()
 			if err != nil {
 				return nil, nil, err
@@ -154,6 +155,8 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 			switch flag {
 			case "--timeout":
 				timeout = n
+			case "--wait":
+				softWait = time.Duration(n) * time.Second
 			case "--max-lines":
 				maxLines = n
 				maxLinesSet = true
@@ -206,6 +209,7 @@ func parseArgs(args []string) (*Config, *metricsConfig, error) {
 			MaxStreamBytes: maxStreamBytes,
 			MaxFindResults: maxFindResults,
 			Timeout:        timeout,
+			SoftWait:       softWait,
 		},
 		Jobs: JobConfig{Dir: defaultJobsDir(), MaxConcurrent: 2, LogBytes: maxBytes, Retention: 7 * 24 * time.Hour},
 	}

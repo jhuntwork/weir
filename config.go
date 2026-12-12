@@ -47,6 +47,10 @@ type DefaultConfig struct {
 	// results or job logs.
 	ViewLines int
 	ViewBytes int
+
+	// SoftWait is how long run waits for a command before handing it over to a
+	// job that keeps going. Zero means wait for the command to finish.
+	SoftWait time.Duration
 }
 
 // IsAllowed checks whether a command basename is in the whitelist.

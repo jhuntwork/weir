@@ -54,6 +54,7 @@ type Job struct {
 	StderrCut      bool       `json:"stderr_truncated,omitempty"`
 	LogID          string     `json:"log_id,omitempty"`   // full output in the log store, set when the job ends
 	OwnerID        string     `json:"owner_id,omitempty"` // the weir process that runs the job
+	Origin         string     `json:"origin,omitempty"`   // "run" for a run that outlived its soft wait
 }
 
 type jobRuntime struct {
@@ -65,6 +66,12 @@ type jobRuntime struct {
 	stderr *jobLog
 	env    map[string]string
 	runlog *runLog // streams the job's output into the log store; nil when logging is off
+
+	// A `run` is registered here before its process starts. It is only written
+	// to disk, and kept after it finishes, if it outlives its soft wait.
+	isRun   bool
+	adopted bool
+	result  *ToolResult // what run returns for it, kept in memory for job_wait
 }
 
 // jobLog captures a job's output in memory within a fixed limit. It keeps the
@@ -124,6 +131,11 @@ type JobManager struct {
 	// live owner from a dead one.
 	ownerID string
 	lock    *os.File
+
+	// Runs execute under baseCtx, not under the request that started them, so a
+	// run that outlives its request keeps going. Shutdown cancels it.
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 }
 
 // UseLogs makes every job store its full output in the log store. Call it
@@ -172,6 +184,7 @@ func NewJobManager(cfg *Config) (*JobManager, error) {
 		cfg.Jobs.Retention = 7 * 24 * time.Hour
 	}
 	m := &JobManager{cfg: cfg, root: cfg.Jobs.Dir, jobs: make(map[string]*jobRuntime)}
+	m.baseCtx, m.baseCancel = context.WithCancel(context.Background())
 	if m.root == "" {
 		return m, nil
 	}
@@ -435,12 +448,25 @@ func (m *JobManager) Get(id string) (*Job, error) {
 	if r == nil {
 		return nil, os.ErrNotExist
 	}
+	return snapshotLocked(r), nil
+}
+
+// snapshotLocked copies a job with its live output. Callers that already hold
+// the runtime use it, so a run that was dropped from the registry when it
+// finished can still be reported.
+func snapshotLocked(r *jobRuntime) *Job {
 	j := copyJob(r.job)
 	if r.stdout != nil {
 		j.Stdout, j.StdoutCut = r.stdout.snapshot()
 		j.Stderr, j.StderrCut = r.stderr.snapshot()
 	}
-	return j, nil
+	return j
+}
+
+func (m *JobManager) snapshot(r *jobRuntime) *Job {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return snapshotLocked(r)
 }
 
 // Wait returns when a job becomes terminal, the caller cancels, or the wait
@@ -460,7 +486,7 @@ func (m *JobManager) Wait(ctx context.Context, id string, timeout time.Duration)
 
 	select {
 	case <-done:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	default:
 	}
 
@@ -468,9 +494,9 @@ func (m *JobManager) Wait(ctx context.Context, id string, timeout time.Duration)
 	defer timer.Stop()
 	select {
 	case <-done:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	case <-timer.C:
-		return m.Get(id)
+		return m.snapshot(r), nil
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -539,7 +565,9 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 		return j, nil
 	}
 	r.job.State = JobCancellationRequested
-	_ = m.persistLocked(r.job)
+	if !r.isRun || r.adopted {
+		_ = m.persistLocked(r.job) // a run that has not been adopted is not on disk
+	}
 	// Cancelling the context sends SIGTERM to the process group, then SIGKILL
 	// after the grace period (see configureProcessTree).
 	if r.cancel != nil {
@@ -548,7 +576,7 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 	done := r.done
 	m.mu.Unlock()
 	<-done
-	return m.Get(id)
+	return m.snapshot(r), nil
 }
 
 // Cleanup expires finished jobs that are past retention, and removes jobs that
@@ -618,6 +646,7 @@ func (m *JobManager) Shutdown() {
 		}()
 	}
 	wg.Wait()
+	m.baseCancel()
 	m.releaseOwnership()
 }
 

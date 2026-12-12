@@ -128,6 +128,10 @@ matched exactly, so denying `/home/me` does not deny `/home/me/project`.
 **--timeout**: default command timeout in seconds. 0 means unlimited.
 Defaults to 60.
 
+**--wait**: how many seconds `run` waits for a command before handing it over to
+a job that keeps running. 0 (the default for now) waits for the command to
+finish. See [Slow commands](#slow-commands).
+
 **--max-lines**: maximum output lines returned from a command. 0 means
 unlimited. Defaults to 1000. Can be overridden per request via `max_lines`.
 Applied after all filters. Setting it explicitly also turns off the smaller
@@ -254,6 +258,23 @@ than 1 MiB): the error names the filter and the exit code, and the output is
 stored. A command that writes more than 1 GiB, or runs past its timeout, is
 still stopped. With stored output off, a command whose filter fails or whose
 output exceeds the stream budget is stopped.
+
+### Slow commands
+
+With `--wait N` (seconds), `run` hands a command that is still going after N
+seconds over to a job instead of leaving the caller blocked, and never stops it
+for taking long. A `run` is registered with the job manager before its process
+starts, so `job_list` shows it from that moment, and the command belongs to the
+manager, not to the request. If it finishes inside the wait, the response is
+exactly what `run` always returned and nothing is written to disk. If not, the
+response says `Still running as job ID`, shows the last lines, and gives the
+`job_wait`, `job_logs` and `job_cancel` calls to follow it. `job_wait` with
+`include_output: true` returns, once the job has finished, what `run` would have
+returned. The job ends when it finishes, when it is cancelled, or when the weir
+session ends. A client that cancels the call during the wait stops the command;
+after the hand-over the request is gone and cannot. If an identical command (same
+arguments and directory) is already running, the response names that job. Up to
+32 runs may be registered at once; one beyond that is refused before it starts.
 
 ### log_query
 

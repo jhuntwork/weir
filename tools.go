@@ -309,7 +309,14 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 		maxBytes = *args.MaxBytes
 	}
 
-	// Execute with timing.
+	// Register the run before its process starts, so it can be found while it is
+	// running, and let the job manager own it. The command does not belong to
+	// this request: if it outlives the soft wait it carries on as a job.
+	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: parts, Cwd: args.Cwd, EnvNames: envNames(args.Env), TimeoutSec: timeoutSec})
+	if err != nil {
+		return errorResult(err.Error())
+	}
+
 	var rl *runLog
 	var sinks execSinks
 	if s.logs != nil {
@@ -317,31 +324,61 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 			sinks = rl.sinks()
 		}
 	}
+	sinks = mergeSinks(sinks, handle.sinks())
 
-	start := time.Now()
-	result, err := executeWithSinks(ctx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
-	durationMs := time.Since(start).Milliseconds()
-	stderrOver := result != nil && !stderrFits(result.Stderr, maxLines, maxBytes)
-	logInfo := finishRunLog(rl, result, err, stderrOver)
+	go func() {
+		start := time.Now()
+		result, execErr := executeWithSinks(execCtx, s.config, parsed, timeoutSec, maxLines, maxBytes, s.config.Defaults.MaxStreamBytes, args.Cwd, sinks)
+		response, logInfo := s.finishRun(finishedRun{
+			args: args, basename: basename, parts: parts, filters: filters, log: rl,
+			result: result, err: execErr, duration: time.Since(start), maxLines: maxLines, maxBytes: maxBytes,
+		})
+		handle.finish(response, result, execErr, logInfo)
+	}()
+	return s.awaitRun(ctx, handle)
+}
+
+// finishedRun is everything known when a command has ended.
+type finishedRun struct {
+	args     runArgs
+	basename string
+	parts    []string
+	filters  []Filter
+	log      *runLog
+	result   *RunResult
+	err      error
+	duration time.Duration
+	maxLines int
+	maxBytes int
+}
+
+// finishRun turns how a command ended into the response run returns: it stores
+// the log, shapes the output to the budget, and records telemetry. It runs
+// whether or not anyone is still waiting for the answer.
+func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
+	args, result, err := f.args, f.result, f.err
+	durationMs := f.duration.Milliseconds()
+	stderrOver := result != nil && !stderrFits(result.Stderr, f.maxLines, f.maxBytes)
+	logInfo := finishRunLog(f.log, result, err, stderrOver)
 
 	if err != nil {
-		event := runMetricsEvent(args, basename, parts)
+		event := runMetricsEvent(args, f.basename, f.parts)
 		event.Allowed = true
 		event.RejectionReason = "execution_error"
 		event.DurationMs = durationMs
 		s.metrics.Record(event)
-		return errorResult(err.Error() + logInfo.errorSuffix())
+		return errorResult(err.Error() + logInfo.errorSuffix()), logInfo
 	}
 	result.Log = logInfo
 	// Output over budget is read from the stored log, so stdout and stderr share
 	// one bounded view in the order they were written. Large stderr alone counts.
-	if logInfo != nil && len(filters) == 0 && (result.Truncated || stderrOver) {
-		s.shapeFromLog(result, logInfo, maxLines, maxBytes)
+	if logInfo != nil && len(f.filters) == 0 && (result.Truncated || stderrOver) {
+		s.shapeFromLog(result, logInfo, f.maxLines, f.maxBytes)
 	}
 	// Whatever was not reshaped from the log (filtered output, or no log) still
 	// keeps stderr inside the budget, newest lines first to go last.
-	if !stderrFits(result.Stderr, maxLines, maxBytes) {
-		result.Stderr = boundStderr(result.Stderr, maxLines, maxBytes)
+	if !stderrFits(result.Stderr, f.maxLines, f.maxBytes) {
+		result.Stderr = boundStderr(result.Stderr, f.maxLines, f.maxBytes)
 	}
 	if result.TimedOut {
 		zero := 0
@@ -353,7 +390,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	outputLines := countLines(result.Stdout)
 	exitCode := result.ExitCode
 
-	event := runMetricsEvent(args, basename, parts)
+	event := runMetricsEvent(args, f.basename, f.parts)
 	event.Allowed = true
 	event.ExitCode = &exitCode
 	event.DurationMs = durationMs
@@ -367,7 +404,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if logInfo != nil {
 		reference = logInfo.reference()
 	}
-	return textResult(fitWire(formatResult(result), reference))
+	return textResult(fitWire(formatResult(result), reference)), logInfo
 }
 
 type findArgs struct {

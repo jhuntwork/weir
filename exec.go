@@ -72,6 +72,10 @@ func ExecuteWithLimits(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, 
 type execSinks struct {
 	Stdout io.Writer
 	Stderr io.Writer
+	// Durable says the output is also being stored in the log store, so the
+	// command does not have to be stopped when a response budget or a filter gives
+	// up. A live-tail buffer alone is not storage.
+	Durable bool
 }
 
 func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, maxLines, maxBytes, maxStreamBytes int, cwd string, sinks execSinks) (*RunResult, error) {
@@ -133,7 +137,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	var truncated bool
 	var viewNotes []string
 	shaped := false
-	if len(p.Filters) > 0 && sinks.Stdout != nil {
+	if len(p.Filters) > 0 && sinks.Durable {
 		// The full output is stored, so the response is a view of the filtered
 		// text: its start and its end, where the newest lines and failures are.
 		// Keeping only the first lines would cut `tail 50` down to lines the
@@ -151,13 +155,13 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		// what the response byte limit allows, and a log caps what goes to disk,
 		// so when both exist the command does not need to be cut off.
 		limit := maxStreamBytes
-		if sinks.Stdout != nil && maxBytes > 0 {
+		if sinks.Durable && maxBytes > 0 {
 			limit = 0
 		}
 		output, truncated, err = CollectOutput(newByteLimitReader(stdout, limit), maxLines, maxBytes)
 	}
 	if err != nil {
-		if sinks.Stdout != nil {
+		if sinks.Durable {
 			// The output is being stored, so neither a response budget nor a
 			// failing filter is a reason to kill the command. Let it finish and
 			// say so.
