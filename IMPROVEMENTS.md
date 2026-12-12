@@ -199,6 +199,56 @@ chain (4.3), skipped when `swamp` is absent.
 
 Each item ships with a failing test first, run with `-race`, as one commit.
 
+### Council result (supersedes the revised order above)
+
+Five independent reviewers across three model families read the code and this
+plan, then four voted on a synthesis: all approve-with-amendments. They found
+that N1 and N2 would land on paths that were broken, and that some breakage did
+damage (`mkdir -p out && cd out` created directories named `&&` and `cd`). The
+foundations come first. Owner decisions: refuse shell syntax first and translate
+later by telemetry; `job_wait` may return bounded output when terminal, opt-in
+with `include_output: true`; no default hard timeout; `run`'s default kill stays
+until the soft wait ships and is dropped in the same commit; mention matching
+running jobs inside the "still running" response only; keep command text in
+telemetry with `env` values redacted. Libraries: `mvdan.cc/sh/v3` for parsing
+(first dependency); gojq and the Go MCP SDK deferred; stay with Go.
+
+**Phase 0a (done).**
+1. Command strings parsed with a POSIX parser; quoting matches `/bin/sh`
+   (tested word for word). Shell syntax refused before anything runs.
+2. Every refusal gives the corrected call (pipes to `filters`, `cd` to `cwd`,
+   `NAME=value` to `env`, `&` to `job_start`).
+3. `job_start` timeout optional: omitted inherits, 0 means no limit, negative is
+   rejected. A `run` that times out names the `job_start` call.
+4. Filters validated before the command starts (including jq compile). A filter
+   that fails mid-run never kills a command whose output is stored. A stage that
+   stops reading no longer blocks the command. `tail` no longer allocates by
+   the requested count.
+5. Telemetry: `env` values and inline assignment values redacted, files 0600,
+   directory 0700 when weir creates it, and an unusable directory no longer
+   stops weir from starting.
+6. MCP `instructions` on `initialize`. Denials mention Swamp only when it can be
+   used, list what is allowed, and suggest substitutes that exist here.
+
+**Phase 0b (next).** Stderr inside the response budget and counted in `Fit`; the
+size guard keeps the log id; filtered responses show the newest lines. Never
+block the reader; reserved slot for `job_cancel`; handle
+`notifications/cancelled`. Job manager: tolerate corrupt files, roll back a
+failed `Start`, shutdown does not start queued jobs, per-process ownership. Log
+store: lazy buffers, lock on live writers, retention from commit, globally unique
+ids, `stream` option on `log_query`.
+
+**Phase 1.** Job records stop embedding output; execution core; soft wait with
+adoption, and `run`'s default kill dropped in the same commit.
+
+**Phase 2.** Translate only the forms telemetry shows are refused most and that
+match `/bin/sh` exactly; `find` defaults; README `jq` snippets; delete
+`Ref`/`Unref`.
+
+Success measures: of responses that withheld output, the share followed by
+`log_query` on that id within two calls (below 50% means change the response
+format); refusals by construct (translate the top three).
+
 ## Work items
 
 Detailed specs. The re-evaluation above overrides them. Items it cuts or reshapes
