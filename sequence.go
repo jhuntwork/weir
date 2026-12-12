@@ -52,7 +52,8 @@ func andChain(input string) (*chain, bool) {
 
 // handleChain runs an `&&` chain as a sequence, or refuses all of it.
 func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolResult {
-	r := refuser{input: c.input}
+	base := refusalBase(args)
+	r := refuser{input: c.input, base: base}
 	// The per-call breakdown refuser.and gives, without its headline, for when
 	// some part of the chain cannot run.
 	breakdown := ""
@@ -75,9 +76,12 @@ func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolR
 	var shown []stepArgs
 	cwd, trailing := "", ""
 	for _, it := range c.items {
+		// A part's own suggestions run where that part would have run.
+		here := r
+		here.base.Cwd = joinDir(base.Cwd, cwd)
 		if argv, plain := r.staticArgv(it); plain && argv[0] == "cd" {
 			if len(argv) != 2 || !usableDir(argv[1]) {
-				return refuse(r.cd(argv), r.src(it))
+				return refuse(here.cd(argv), r.src(it))
 			}
 			cwd = joinDir(cwd, argv[1])
 			trailing = cwd
@@ -87,14 +91,14 @@ func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolR
 		plan, ok := r.translateBody(it)
 		if !ok {
 			ref := &Refusal{ID: "shell.and", Message: "It needs a shell."}
-			if _, inner := splitCommand(r.src(it)); inner != nil {
+			if _, inner := splitCommandWith(r.src(it), here.base); inner != nil {
 				ref = inner
 			}
 			return refuse(ref, r.src(it))
 		}
 		plan.normalizeGit()
 		dir := joinDir(args.Cwd, joinDir(cwd, plan.Cwd))
-		if ref := globRefusalIn(it, c.input, dir); ref != nil {
+		if ref := globRefusalIn(it, c.input, dir, base); ref != nil {
 			return refuse(ref, r.src(it))
 		}
 		step := args
@@ -115,7 +119,7 @@ func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolR
 	}
 	note := "translated: ran as " + stepsCall(shown) + ". Pass them like that next time: the steps run in order and stop at the first that fails, as `&&` does."
 	if trailing != "" {
-		note += fmt.Sprintf("\nThe last `cd` changes nothing by itself: weir keeps no shell state. Pass \"cwd\":%q on the calls that should run there.", trailing)
+		note += fmt.Sprintf("\nThe last `cd` changes nothing by itself: weir keeps no shell state. Pass \"cwd\":%q on the calls that should run there.", joinDir(base.Cwd, trailing))
 	}
 	return s.runSequence(ctx, args, steps, note, breakdown)
 }

@@ -279,7 +279,8 @@ func ownerIsAlive(root, ownerID string) bool {
 func closedChannel() chan struct{} { ch := make(chan struct{}); close(ch); return ch }
 
 func (m *JobManager) Start(command string, cwd string, env map[string]string, timeout *int, attribution string) (*Job, error) {
-	plan, ref := planCommand(command)
+	base := suggestion{Cwd: shownCwd(resolveCwd(cwd)), Env: env, Timeout: timeout}
+	plan, ref := planCommandWith(command, base)
 	if ref != nil {
 		return nil, ref
 	}
@@ -291,7 +292,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	}
 	parts := plan.Argv
 	cwd = resolveCwd(joinDir(cwd, plan.Cwd))
-	if ref := globRefusal(command, cwd); ref != nil {
+	if ref := globRefusal(command, cwd, base); ref != nil {
 		return nil, ref
 	}
 	env = mergeEnv(env, plan.Env)

@@ -282,6 +282,25 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	return s.awaitRun(ctx, handle)
 }
 
+// refusalBase is what a call suggested in a refusal keeps from the request:
+// where it runs and the options it was sent with. The directory is the one the
+// request runs in, left out when it is weir's own.
+func refusalBase(args runArgs) suggestion {
+	return suggestion{
+		Cwd: shownCwd(args.Cwd), Env: args.Env, Filters: args.Filters, MergeStderr: args.MergeStderr,
+		Timeout: args.Timeout, MaxLines: args.MaxLines, MaxBytes: args.MaxBytes,
+	}
+}
+
+// stdinNote says what became of the request's stdin, which the suggested calls
+// leave out rather than repeat.
+func stdinNote(args runArgs) string {
+	if args.Stdin == "" {
+		return ""
+	}
+	return "\nThe calls above leave out this call's stdin: send it with the call that reads it."
+}
+
 // preparedRun is a run that has passed every check and is ready to start.
 type preparedRun struct {
 	args       runArgs
@@ -302,14 +321,15 @@ type preparedRun struct {
 func (s *Server) prepareRun(args runArgs) (*preparedRun, *ToolResult) {
 	// Read the command string. Shell habits that weir can reproduce exactly become
 	// options; the rest is refused before anything runs, with the call that works.
-	plan, ref := planCommand(args.Command)
+	base := refusalBase(args)
+	plan, ref := planCommandWith(args.Command, base)
 	if ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
-		return nil, errorResult(ref.Message + s.scriptHint(ref))
+		return nil, errorResult(ref.Message + s.scriptHint(ref, base.Cwd) + stdinNote(args))
 	}
-	if ref := globRefusal(args.Command, joinDir(args.Cwd, plan.Cwd)); ref != nil {
+	if ref := globRefusal(args.Command, joinDir(args.Cwd, plan.Cwd), base); ref != nil {
 		s.metrics.Record(refusedMetricsEvent(args, ref))
-		return nil, errorResult(ref.Message)
+		return nil, errorResult(ref.Message + stdinNote(args))
 	}
 	parts := plan.Argv
 	if len(parts) == 0 {
