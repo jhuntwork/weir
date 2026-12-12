@@ -271,7 +271,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	// Register the run before its process starts, so it can be found while it is
 	// running, and let the job manager own it. The command does not belong to
 	// this request: if it outlives the soft wait it carries on as a job.
-	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: p.parts, Cwd: p.args.Cwd, EnvNames: envNames(p.args.Env), TimeoutSec: p.timeoutSec})
+	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: p.parts, Cwd: p.args.Cwd, EnvNames: envNames(p.args.Env), TimeoutSec: p.timeoutSec, Filters: p.filters})
 	if err != nil {
 		return errorResult(err.Error())
 	}

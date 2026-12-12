@@ -182,7 +182,7 @@ func (s *Server) runSequence(ctx context.Context, args runArgs, steps []runArgs,
 		total = *args.Timeout
 	}
 	first := prepared[0]
-	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: first.parts, Cwd: first.args.Cwd, EnvNames: envNames(first.args.Env), TimeoutSec: total})
+	handle, execCtx, err := s.jobs.beginRun(runSpec{Argv: first.parts, Cwd: first.args.Cwd, EnvNames: envNames(first.args.Env), TimeoutSec: total, Filters: first.filters})
 	if err != nil {
 		return errorResult(err.Error())
 	}

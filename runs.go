@@ -70,12 +70,27 @@ func (s *Server) stillRunning(h *runHandle, job *Job, wait time.Duration) string
 	b.WriteString(jobCall("job_logs", map[string]any{"id": job.ID}) + "\n")
 	b.WriteString(jobCall("job_cancel", map[string]any{"id": job.ID}) + "\n")
 
-	out, errOut := lastLines(job.Stdout, 10), lastLines(job.Stderr, 5)
+	filters := s.jobs.runFilters(h)
+	out, applied := interimOutput(job.Stdout, job.StdoutCut, filters, s.config.Defaults.MaxStreamBytes)
+	errOut := lastLines(job.Stderr, 5)
 	switch {
+	case !applied:
+		// Raw lines are what the filters were there to keep out.
+		fmt.Fprintf(&b, "\nOutput so far is not shown: %s is applied when the command finishes, and job_wait returns the filtered result.\n", filterNamesOf(filters))
+		errOut = ""
+		if job.Stderr != "" {
+			b.WriteString("It has written to stderr; job_logs shows the most recent lines.\n")
+		}
+	case out == "" && errOut == "" && len(filters) > 0:
+		b.WriteString("\nNo output matching the filters yet.\n")
 	case out == "" && errOut == "":
 		b.WriteString("\nNo output yet.\n")
 	default:
-		b.WriteString("\nOutput so far:\n")
+		if len(filters) > 0 {
+			b.WriteString("\nOutput so far, filtered:\n")
+		} else {
+			b.WriteString("\nOutput so far:\n")
+		}
 		if out != "" {
 			b.WriteString(out + "\n")
 		}
@@ -147,4 +162,89 @@ func (s *Server) jobOutput(j *Job) string {
 		out += n + "\n"
 	}
 	return fitWire(out, "read it with job_logs or log_query")
+}
+
+// interimOutput is the last lines of a command's output so far, through its
+// filters, as the final result will be. Filters that only look at one line at a
+// time (grep, grep_v) or at the end (tail) can work on part of the output; head
+// can when the start is still held. sort, uniq, wc and jq need all of it, so
+// applied is false and nothing should be shown.
+func interimOutput(stdout string, cut bool, filters []Filter, maxStream int) (string, bool) {
+	if len(filters) == 0 {
+		return lastLines(stdout, 10), true
+	}
+	for _, f := range filters {
+		switch f.Type {
+		case FilterGrep, FilterGrepV, FilterTail:
+		case FilterHead:
+			if cut {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	text := stdout
+	if cut {
+		// Keep the newest part only, from its first whole line: the gap means the
+		// start no longer joins up with it.
+		if i := strings.LastIndex(text, " bytes omitted from this log]\n"); i >= 0 {
+			text = text[i+len(" bytes omitted from this log]\n"):]
+			if j := strings.IndexByte(text, '\n'); j >= 0 {
+				text = text[j+1:]
+			}
+		}
+	}
+	// A line still being written is not a line yet.
+	if i := strings.LastIndexByte(text, '\n'); i >= 0 {
+		text = text[:i+1]
+	} else {
+		text = ""
+	}
+	out, _, err := ApplyFilterStreamWithLimits(strings.NewReader(text), filters, 0, 0, maxStream)
+	if err != nil {
+		return "", false
+	}
+	return lastLines(out, 10), true
+}
+
+// filterNamesOf names the filters that wait for the whole output.
+func filterNamesOf(filters []Filter) string {
+	var names []string
+	for _, f := range filters {
+		switch f.Type {
+		case FilterGrep, FilterGrepV, FilterTail, FilterHead:
+			continue
+		}
+		names = append(names, filterTypeName(f.Type))
+	}
+	if len(names) == 0 {
+		return "the head filter" // head with the start of the output already gone
+	}
+	if len(names) == 1 {
+		return "the " + names[0] + " filter"
+	}
+	return "the " + strings.Join(names, ", ") + " filters"
+}
+
+func filterTypeName(t FilterType) string {
+	switch t {
+	case FilterGrep:
+		return "grep"
+	case FilterGrepV:
+		return "grep_v"
+	case FilterJQ:
+		return "jq"
+	case FilterHead:
+		return "head"
+	case FilterTail:
+		return "tail"
+	case FilterSort:
+		return "sort"
+	case FilterUniq:
+		return "uniq"
+	case FilterWC:
+		return "wc"
+	}
+	return "a"
 }
