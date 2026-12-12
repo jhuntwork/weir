@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -104,6 +105,40 @@ func (c *Config) Resolve(basename string) (string, error) {
 		return cmd.Path, nil
 	}
 	return lookPath(basename)
+}
+
+// ResolveFor finds the file to run for a command as the caller wrote it. A bare
+// name is looked up on PATH. A word with a slash (`./apply.sh`, `bin/tool`,
+// `/opt/x/run`) is a path, relative to the directory the command runs in, the
+// way a shell treats it. The allowlist is by name either way, and a path set in
+// the configuration for that name still decides which file runs.
+func (c *Config) ResolveFor(command, dir string) (string, error) {
+	if !strings.ContainsRune(command, '/') {
+		return c.Resolve(command)
+	}
+	basename := filepath.Base(command)
+	if !c.IsAllowed(basename) {
+		return "", fmt.Errorf("command %q not in whitelist", basename)
+	}
+	if c.Commands[basename].Path != "" {
+		return c.Resolve(basename)
+	}
+	p := command
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(dir, p)
+	}
+	p, err := filepath.Abs(p) // relative to dir already, so it must not be resolved against dir again
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", command, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%s is a directory, not a command", command)
+	}
+	return p, nil
 }
 
 // TimeoutFor returns the effective timeout for a command in seconds.

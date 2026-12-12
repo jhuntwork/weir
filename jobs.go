@@ -297,7 +297,7 @@ func (m *JobManager) Start(command string, cwd string, env map[string]string, ti
 	if !m.cfg.IsAllowed(basename) || !m.cfg.IsSubcommandAllowed(basename, parts[1:]) {
 		return nil, errors.New(deniedMessage(m.cfg, basename, parts, runRejectionReason(m.cfg, basename, parts[1:])))
 	}
-	path, err := m.cfg.Resolve(basename)
+	path, err := m.cfg.ResolveFor(parts[0], cwd)
 	if err != nil {
 		return nil, err
 	}

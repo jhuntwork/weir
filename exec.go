@@ -90,7 +90,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 			firstArg(p.Args), basename, strings.Join(cfg.Commands[basename].Subcommands, ", "))
 	}
 
-	binPath, err := cfg.Resolve(basename)
+	binPath, err := cfg.ResolveFor(p.Command, cwd)
 	if err != nil {
 		return nil, err
 	}
