@@ -1,14 +1,55 @@
 # weir
 
-An MCP routing interface for AI agents that keeps direct tools intentionally
-small and steers reusable operations toward [Swamp](https://swamp-club.com/).
+An MCP tool server that gives an AI agent a better way to run commands than a
+shell. It keeps the direct tools small, stores what commands print so nothing
+has to be rerun, and steers repeatable work toward
+[Swamp](https://swamp-club.com/).
 
-Weir is not a sandbox or security boundary. Its `run` and `find` tools are
-bounded, legible escape hatches: `swamp` is the primary operation surface;
-`rg`, limited extension-development validation, and read-only Git inspection
-remain direct where useful. A denied command is product feedback: search for a
-Swamp capability, inspect whether it fits, then extend or build durable tooling
-only when needed.
+## What weir is for
+
+Agents with a shell repeat the same costly habits:
+
+- Guessing how much output they need (`| head -20`), then rerunning the command
+  when the guess was wrong.
+- Pulling whole logs into context, or discarding them and running again.
+- Searching the whole machine (`find /`).
+- Leaving long commands running with no way to watch or cancel them, or polling
+  them with `sleep`.
+- Reaching for a raw command for an operation that deserves structured,
+  reusable tooling.
+
+A rule in a prompt or an `AGENTS.md` file is followed some of the time. Weir
+moves the rule into the tool.
+
+**The goal is a pit of success.** The right way should be so easy that an agent
+falls into it without being told. Weir does that by being more useful than the
+habit:
+
+- One call returns a bounded view that shows the start and the end of the
+  output, where failures usually are.
+- The full output is always stored, and the response gives the exact call to
+  read any part of it. There is nothing to guess and nothing to rerun.
+- Filters run inside the call, so `grep`, `head` and `sort` need no pipe.
+- Long work runs as a job that can be watched and cancelled.
+- Every response says what to do next when something was left out.
+
+When a call still goes off the road, the response says what happened and what to
+call instead. A denial is a redirect, not a wall.
+
+### What weir is not
+
+Weir is not a sandbox or a security boundary, and it does not try to be. It
+catches habits, not adversaries. The allowlist gates the command name and, where
+configured, the first argument. It does not inspect other flags, arguments or
+environment variables, so an allowed command can still do more than its name
+suggests (`git diff --output=FILE` writes a file, `rg --pre CMD` runs a program,
+and environment variables such as `GIT_CONFIG_*` or `RIPGREP_CONFIG_PATH` change
+what an allowed command loads). Do not use weir to contain an agent you do not
+trust.
+
+Weir only shapes behavior when it is the agent's way to run commands. If the
+harness also hands the agent a shell, the agent will use the shell. Remove or
+deny the shell and give the agent weir.
 
 ## Usage
 
@@ -20,26 +61,33 @@ weir --run-allow cmd1,cmd2,... [--find-deny /path1,/path2,...] [--timeout 60] [-
 allow. Commands not in this list are routed to Swamp-first guidance.
 
 Entries can optionally define allowed subcommands using colon-separated syntax.
-The current recommended direct surface is:
+A recommended direct surface for Swamp work is:
 
 ```
 weir --run-allow "swamp,rg,deno:test;fmt;lint;check,git:status;log;diff"
 ```
 
-- `swamp` — primary typed operation surface; all Swamp subcommands are allowed
-- `rg` — small, general-purpose read-only exploration primitive
-- `deno:test;fmt;lint;check` — extension-development validation only; `deno
-  eval`, `deno run`, and other execution forms are denied
-- `git:status;log;diff` — read-only inspection only
+- `swamp`: the primary typed operation surface. All Swamp subcommands are
+  allowed.
+- `rg`: a general-purpose exploration command.
+- `deno:test;fmt;lint;check`: only these subcommands, so `deno eval` and
+  `deno run` are not available directly. `deno test` still executes project
+  code.
+- `git:status;log;diff`: only these subcommands. Flags and arguments after the
+  subcommand are not inspected.
 
 When subcommands are specified, the first argument to the command is checked
 against the list. Use the canonical form `command subcommand [args...]`; flags
-before the subcommand are intentionally unsupported. If it does not match, the
-request is denied with the allowed subcommands and a Swamp-first handoff.
+before the subcommand are unsupported. If it does not match, the request is
+denied with the allowed subcommands and a Swamp-first handoff.
+
+`run` and `job_start` do not use a shell. Pipes, redirects, `&&`, `;` and
+`$(...)` are passed to the command as plain arguments. Use `filters` for
+post-processing and `cwd` for the working directory.
 
 ### Denied-operation handoff
 
-For a denied operation such as `git commit`, Weir preserves the attempted
+For a denied operation such as `git commit`, Weir records the attempted
 operation in its telemetry and directs the agent to:
 
 1. Search model extensions by service, not operation:
@@ -51,34 +99,58 @@ operation in its telemetry and directs the agent to:
 4. Extend the closest fitting model type. Create a new Swamp model extension
    only when no type covers the operation.
 
+This text assumes `swamp` is available. It is shown whether or not `swamp` is in
+the allowlist.
+
+### Flags
+
 **--find-deny**: additional paths to block from `find` searches. Appends to
-the hardcoded deny list (`/`, `/proc`, `/sys`, `/dev`).
+the hardcoded rules, which refuse `/`, `/proc`, `/sys` and `/dev`. A path is
+matched exactly, so denying `/home/me` does not deny `/home/me/project`.
 
 **--timeout**: default command timeout in seconds. 0 means unlimited.
 Defaults to 60.
 
-**--max-lines**: default maximum output lines returned from commands. 0 means
-unlimited. Can be overridden per request via `max_lines`. Applied after all
-filters.
+**--max-lines**: maximum output lines returned from a command. 0 means
+unlimited. Defaults to 1000. Can be overridden per request via `max_lines`.
+Applied after all filters. Setting it explicitly also turns off the smaller
+default response budget described under [Stored output](#stored-output).
 
-**--max-bytes**: default maximum output bytes returned from commands. 0 means
-unlimited. Can be overridden per request via `max_bytes`. Applied after all
-filters.
+**--max-bytes**: maximum output bytes returned from a command. 0 means
+unlimited. Defaults to 1 MiB. Can be overridden per request via `max_bytes`.
+Setting it explicitly also turns off the smaller default response budget.
 
-**--max-stream-bytes**: hard byte budget for each command/filter pipeline
-stage. Defaults to 32 MiB. Buffered filters fail explicitly if they cannot
-compute a complete result inside this budget.
+**--max-stream-bytes**: byte budget for each command/filter pipeline stage.
+Defaults to 32 MiB. Buffered filters (`sort`, `tail`, `uniq`) fail explicitly if
+they cannot compute a complete result inside this budget. With stored output the
+command is not stopped when this happens; see [Stored output](#stored-output).
 
 **--max-find-results**: maximum `find` matches collected and returned. Defaults
 to 1000; truncated searches say so in their result.
 
+**--log-dir**: where stored output lives. Defaults to
+`$XDG_STATE_HOME/weir/logs`, or `~/.local/state/weir/logs`. `off` turns stored
+output off.
+
+**--log-budget**: a fixed size in bytes for the log store. 0 (the default)
+sizes it from free disk space.
+
+**--metrics-dir**, **--metrics-retention**: where weir records one JSON line per
+command attempt, including denied ones, and how long to keep them. Defaults to
+`$XDG_DATA_HOME/weir/metrics` (or `~/.local/share/weir/metrics`) and 30 days.
+The record includes the `env` values a caller passed.
+
 ## Tools
+
+Tools that can block (`run`, `find`, `job_wait`, `job_cancel`, `log_query`) are
+served concurrently, so a long `job_wait` does not delay a `job_cancel`. Other
+requests are handled in the order they arrive.
 
 ### run
 
-Executes a whitelisted command. Supports per-command environment variables,
-per-request timeout overrides, and output truncation (max 1000 lines by
-default).
+Executes an allowed command. Supports per-command environment variables,
+per-request timeout overrides, and output limits. `cwd` sets the working
+directory and defaults to the directory weir was started in.
 
 Output can be post-processed through a chain of filters applied left-to-right:
 
@@ -93,9 +165,8 @@ Output can be post-processed through a chain of filters applied left-to-right:
 | `wc`     | built-in       | count lines, words, or chars                 |
 | `jq`     | system `jq`    | apply a jq expression to JSON                |
 
-`grep`, `grep_v`, `head`, `tail`, `sort`, `uniq`, and `wc` are implemented
-internally with no external dependencies. `jq` shells out to the system's
-`jq` binary (must be in PATH).
+`jq` shells out to the system's `jq` binary, which must be in PATH. The others
+are built in.
 
 **Filter expressions:**
 
@@ -103,37 +174,101 @@ internally with no external dependencies. `jq` shells out to the system's
 - `uniq`: empty for plain dedup, `"count"` to prefix each line with its run count
 - `wc`: `"lines"` (default), `"words"`, or `"chars"`
 
+### Stored output
+
+With a log store on (the default), every `run` keeps its complete stdout and
+stderr, whatever the response shows. Stderr lines are stored with a `[stderr] `
+prefix, in the order weir read them. A stdout line is never split by a stderr
+line. A command that prints nothing stores nothing.
+
+**The response is bounded.** Unless `--max-lines` or `--max-bytes` is set, or the
+request passes `max_lines` or `max_bytes`, the budget is 40 lines or 4 KiB.
+Output that fits comes back whole. Output that does not fit comes back as:
+
+- the first third of the budget,
+- a marker with the exact `log_query` call for the omitted lines,
+- the rest of the budget from the end,
+- any stderr lines that fell in the omitted part, with their line numbers, and
+- the exit code.
+
+Terminal control codes and carriage-return progress are removed from this view,
+runs of three or more identical lines are folded into one line with a count, and
+very long lines are clipped with the size of the cut stated. The stored log
+keeps the raw bytes. Responses to calls that pass `filters` are not reshaped:
+they return the filtered output from the start, and point at the full output.
+
+**The command is not stopped for the response.** Output that passes
+`--max-stream-bytes` does not kill a command whose output is stored. If a
+buffered filter cannot hold the output, the call returns an error saying so,
+while the command runs to the end and its full output is stored. A command that
+writes more than 1 GiB, or runs past its timeout, is still stopped. With stored
+output off, a command that exceeds the stream budget is stopped.
+
+### log_query
+
+Reads part of a stored log by id, without rerunning the command. Arguments:
+`lines` (`"100-200"`, `"100-"` or `"100"`), `grep` with `context`, `filters`
+(the same as `run`), and `max_lines` / `max_bytes`. With `grep`, matching lines
+print as `N:text` and context lines as `N-text`, so the numbers can be used with
+`lines`. When a response stops at a limit it gives the call for the next page.
+
+### log_list
+
+Lists stored logs, newest first, with age, exit code, line count, size and why
+each is still kept. Defaults to the project of `cwd`; `all: true` lists every
+project.
+
 ### find
 
 A built-in, read-only subset of POSIX `find`. Walks a directory tree and
 matches entries by name glob, type (file/dir/symlink), depth, modification
 time, and size. Supports exclude patterns matched against basenames.
 
-No `-exec`, no `-delete`, no shell evaluation, no permission changes —
-this is a pure query tool. It exists so agents can explore the filesystem
-without needing shell access or a real `find` in the whitelist.
-
-Hardcoded deny paths (`/`, `/proc`, `/sys`, `/dev`) cannot be overridden.
-Additional paths can be denied via `--find-deny`.
+No `-exec`, no `-delete`, no shell evaluation, no permission changes.
+It exists so agents can explore the filesystem without needing a real `find` in
+the allowlist. `path` is required.
 
 ### jobs
 
 `job_start` launches an inspectable server-lifetime process through the same
 restricted command surface as `run`. Jobs are Weir-owned local process trees;
 stopping one does not claim that remote or durable effects were rolled back.
+`job_cancel` sends SIGTERM to the job's process group and SIGKILL after a short
+grace period. A descendant that leaves the process group can outlive the job,
+but it no longer blocks cancellation.
+
 Use `job_get`, `job_logs`, and `job_list` for inspection, `job_cancel` for
 explicit cancellation, and `job_cleanup` for retention cleanup. Lifecycle tools
 return metadata only; captured output is never included in `job_get`,
-`job_wait`, `job_list`, or `job_cancel` responses. Use `job_logs` explicitly,
-with per-stream limits of 32 KiB and 1000 lines by default, up to 64 KiB and
-5000 lines. `job_list` returns at most 50 jobs by default and accepts `limit`
-(up to 100) and `offset` for pagination.
+`job_wait`, `job_list`, or `job_cancel` responses. `job_list` returns at most 50
+jobs by default and accepts `limit` (up to 100) and `offset` for pagination.
+
+`job_logs` returns the most recent lines and bytes of the job's output, 32 KiB
+and 1000 lines by default, up to 64 KiB and 5000 lines. While a job runs this is
+its live tail. When a job ends, its complete output is stored and the job
+carries a `log_id`; use `log_query` to search it or read any range.
 
 `job_wait` accepts an opaque job ID and a required timeout from 1 to 300
 seconds. It returns immediately for terminal jobs, otherwise waits until the
 job becomes terminal or the wait deadline elapses. A queued, running, or
 cancellation-requested result means only that the wait deadline elapsed.
 `job_wait` never changes the job's own timeout and never cancels the job.
+
+## Stored output on disk
+
+Logs are gzip-compressed, grouped by project (the git root of `cwd`, or `cwd`),
+and written with mode 0600 in directories with mode 0700. Weir keeps them within
+a budget of 2% of the free space on the volume, between 64 MiB and 4 GiB, and
+removes the least valuable first: output that fit the response, then older and
+larger logs. Failed commands, recently read logs and small logs are kept longer.
+A log is never removed in its first 10 minutes, and the newest 20 per project
+are always kept. A project over its fair share of the budget is trimmed before
+others, so one noisy project does not push out another's logs. A single log is
+capped at a quarter of the budget, and at most 16 MiB: past that it keeps its
+first and last part, with a marker for the gap.
+
+Logs hold whatever a command printed, including any secrets. Weir does not
+redact them. Use `--log-dir off` for an environment where that is a problem.
 
 ## Build
 

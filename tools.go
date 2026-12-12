@@ -66,7 +66,7 @@ with log_query instead of rerunning the command.`
 				},
 				"cwd": map[string]any{
 					"type":        "string",
-					"description": "Working directory for the command. Defaults to $HOME if not specified.",
+					"description": "Working directory for the command. Defaults to the directory weir was started in.",
 				},
 				"env": map[string]any{
 					"type":                 "object",

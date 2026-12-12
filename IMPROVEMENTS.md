@@ -1,23 +1,55 @@
 # Weir improvements plan
 
-Status: draft for review. Branch: `fix/job-cancel-and-concurrency` (local only, nothing pushed).
+Status: living plan. Branch: `fix/job-cancel-and-concurrency` (local only, nothing pushed).
 
-## Goal
+## Goal: a pit of success
 
-Weir exists to replace agent habits that rules files fail to prevent: ad hoc
-pipes, guessed `head`/`tail` lengths followed by reruns, host-wide `find /`,
-and scratch files in temp directories. This plan makes the bounded path the
-only path, and fixes the job lifecycle defects found while testing it.
+Weir exists so that the right way to run commands is so easy that an agent
+falls into it without being told. It does not try to make the wrong way
+impossible. A prompt or `AGENTS.md` rule is followed some of the time. A tool
+that is more useful than the habit gets used every time.
 
-Weir remains a routing and ergonomics layer. It is not a security boundary.
-The policy items below reduce accidental misuse; they do not claim to stop a
-determined caller.
+The habits to displace: guessing an output length and rerunning when the guess
+was wrong; pulling whole logs into context or throwing them away and rerunning;
+searching the whole machine; leaving long commands unobserved or polling them;
+and reaching for a raw command where structured tooling belongs.
+
+There are two mechanisms, in this order of importance:
+
+1. **Make the right path cheaper than the habit.** One call returns a bounded
+   view with the start and the end, the full output is always stored, and the
+   response gives the exact call to read any part of it. Nothing to guess,
+   nothing to rerun.
+2. **When a call goes off the road, help and do not just refuse.** Accept the
+   habit's intent and do the right thing, saying so. Refuse only when the intent
+   is unclear, and then name the exact corrected call.
+
+Weir is not a security tool, and nothing in this plan should be justified by
+security. It also only works when it is the agent's way to run commands. If the
+harness offers a shell as well, the agent will use the shell.
+
+## How to judge a change
+
+Ask these in order. A change that fails the first two needs a very good reason.
+
+1. **Is the right path cheaper than the habit?** Fewer calls, fewer tokens,
+   fewer guesses, no rerun. This is the main test, and most work should pass it.
+2. **If the habit still happens, does weir do the work?** Translating
+   `cmd | head -20` into a filter beats refusing it. A refusal costs a wasted
+   call every time.
+3. **Could it block legitimate work?** A false denial costs more than a missed
+   habit, because it teaches the user to switch weir off. Be precise, and always
+   say how to proceed.
+4. **Does it fail open?** Logging, cleanup and bookkeeping must never stop a
+   command or hang the server. A guardrail that wedges is worse than none.
+5. **Would it only matter if weir were a security tool?** Then it is out of
+   scope.
+6. **Does it work for any model and harness, with no knowledge of this
+   project's files?** The tool carries its own guidance.
+7. **Can we see whether it works?** Prefer changes whose effect shows in
+   telemetry, such as how often the same command is run again.
 
 ## Design stance
-
-Weir is for any engineer working with an agent, under any model or harness that
-speaks MCP. It must not depend on one project's conventions or one agent's
-instruction file.
 
 - **Self-describing responses.** Every truncation, denial and log reference
   states what happened and the exact call that gets the rest. A model that
@@ -47,9 +79,132 @@ instruction file.
 | F8 | If weir is killed with SIGKILL, running job children are orphaned. Only orderly shutdown cancels them. | manual test |
 | F9 | Nothing makes the full output of a command recoverable. A wrong filter means rerunning the command. | design gap |
 
+## Re-evaluation against the goal
+
+Every item from the earlier plan, judged by the questions above. The evidence
+comes from probes of the current build, not from reading the plan.
+
+### What the probes showed
+
+- **Shell syntax gets the worst feedback of any habit.** `run` has no shell, so
+  the operators reach the command as plain arguments: `ls | head -n 1` fails
+  with `ls: |: No such file or directory`, `ls > out.txt` fails the same way,
+  and `echo a; echo b` prints `a; echo b`. `cd /tmp && ls` is refused as an
+  unknown command `cd`, with advice to search Swamp extensions for "cd". The
+  most common habit is met with a message that teaches nothing.
+- **The default timeout is a trap.** `--timeout 60` kills a command at 60
+  seconds. A `terraform apply` or a long test run is stopped halfway, which is
+  what a pit of success must not do.
+- **Denial text is not general.** It always recommends searching Swamp
+  extensions, even when `swamp` is not in the allowlist, and never offers a
+  corrected call.
+- **`find` makes the good call harder than the bad one.** `path` is required
+  and nothing is excluded by default, while `find ~` is allowed.
+- **The `cwd` description was wrong** (said `$HOME`, behavior is the directory
+  weir started in). Fixed.
+
+### Decisions
+
+**Done and confirmed. They pass question 1.**
+
+| Item | Why it stays |
+|---|---|
+| 1.1, 1.2, 1.3 job cancel, graceful stop, concurrent requests | Question 4. A cancel that hangs the server defeats jobs as the easy way to run long work. |
+| 2.1, 2.2, 2.3 stored output, head and tail view, `log_query`, `log_list`, store with GC | The core of the pit: one call, the start and the end, an exact next call, no rerun. |
+| 2.4 job output in the store | The same promise for jobs, and the newest output of a long job is no longer lost. |
+| 4.1 module path, 4.2 README | Done. The README now states the goal and no longer claims "read-only". |
+
+**Cut. They only matter if weir is a security tool (question 5).**
+
+| Item | Reason |
+|---|---|
+| 3.2 per-subcommand flag policy | Blocks `--output`, `--ext-diff`, `--pre`. A deliberate trick, not a habit. The README says flags are not inspected. |
+| 3.3 environment default-deny and deny list | Same. Measured: `GIT_CONFIG_*`, `RIPGREP_CONFIG_PATH`, `HOME` and `GIT_EXTERNAL_DIFF` can make an allowed command run a program. That is a limit to state, not a hole to close. |
+| 3.5 writes outside the project | Security-shaped. Operators who want it can use rules (see 3.4). |
+| 1.4 orphan sweep after weir is SIGKILLed | Rare, and a startup sweep risks killing the wrong process when a PID is reused. Documented as a limitation. |
+
+**Cut or deferred. No demand yet, and each adds a knob or code to maintain.**
+
+| Item | Decision |
+|---|---|
+| `intent` (`status`, `inspect`, `full`) | Cut. A model has to guess the right value, which is the habit we are removing. The marker and the next-page call already give a path. |
+| `log_pin`, `log_unpin`, `log_export` | Deferred. Failed runs are already kept longer. Add when someone loses evidence. |
+| Content-hash deduplication, budget calibrated from use | Deferred until real usage data exists. |
+| Secret redaction by pattern in stored logs | Deferred. A pattern list gives false confidence and needs upkeep. The README states the hazard and `--log-dir off` exists. Revisit if secrets turn up in practice. |
+| `Ref`/`Unref` in the log store | Dead code since 2.4. Remove. |
+| Making the concurrency cap and grace periods flags | Keep as constants. |
+
+**Reshaped. The aim stays, the method changes.**
+
+| Item | Change |
+|---|---|
+| 3.1 host-wide search denial | Make the good search the easy search first: `find` defaults `path` to `cwd` and skips VCS and vendored directories. Then refuse a search rooted at `/`, `~`, `/Users` or `/home`, and for `rg` too, with the corrected call in the message. |
+| 3.4 rule-aware denial messages | Becomes one small rules engine: a pattern on the command, and a message or a rewrite. Shell syntax and host-wide search ship as built-in rules. Operators add their own, so local conventions are enforced at the tool, which is what a prompt cannot do. |
+
+### New items
+
+**N1. Shell syntax: translate, then teach. Highest priority.** Recognize
+unquoted shell syntax in a `run` or `job_start` command.
+
+- A trailing pipeline of simple filter commands is run as `filters`, and the
+  response says so: `| head -N`, `| tail -N`, `| grep [-i] [-v] [-E] PATTERN`,
+  `| wc -l`, `| sort [-n] [-r]`, `| uniq [-c]`. Unsupported flags are refused
+  with the exact `filters` form to use.
+- `2>&1` is dropped. Stderr is already captured, in order.
+- A leading `cd DIR &&` becomes `cwd`.
+- Anything else (`;`, `&&` between commands, `||`, redirects to a file, `$(...)`,
+  backticks, a trailing `&`, an unsupported pipe stage) is not run. The response
+  names the construct and the correct form: one command per call, independent
+  calls can be made in parallel, output is stored so there is nothing to
+  redirect, a background job is `job_start`.
+- Quoted text is never touched, so `rg 'a|b'` and `jq '.a | .b'` work.
+- Only translate when the mapping is exact. If in doubt, refuse with the
+  corrected call.
+
+**N2. Do not kill long commands. Design first.** `run` should not stop a command
+at the timeout. Direction: `run` becomes a job started with a short soft wait. If
+the command finishes inside it, the response is as today. If not, the response
+says the command is still running as job X and how to follow it with `job_wait`
+and `job_logs`. The command keeps its output in the store throughout. This needs
+a design for the filters (they apply to a finished output) and for one execution
+path shared with jobs. Write that design before any code.
+
+**N3. Denial and error message audit.** Every message ends with a concrete next
+call. The Swamp handoff appears only when `swamp` is in the allowlist. Otherwise
+the message lists what is allowed.
+
+**N4. Tool descriptions lead with the good path.** The model reads descriptions
+first. Put two or three short examples at the top of `run` (filters, `cwd`,
+following a `log_query` marker). Good defaults count as part of the pit.
+
+**N5. Telemetry that shows whether the pit works.** Redact `env` values (keep the
+names). Add a small report: which rules fire, which commands are refused most,
+how often shell syntax is translated, and the rerun rate (the same command run
+again within a few minutes). A falling rerun rate is the evidence that stored
+output is doing its job.
+
+**N6. Small cleanups.** Strip terminal codes from output that already fits the
+budget. Remove `Ref`/`Unref`. Add the integration test with a real Swamp model
+chain (4.3), skipped when `swamp` is absent.
+
+### Revised order
+
+1. **N1** shell syntax. It is the most common habit and the most wasted call.
+2. **N3 and N4** denial audit and descriptions, with the `find` defaults from 3.1.
+3. **3.1** host-wide search rules, on the same engine as N1.
+4. **N2** design for not killing long commands, then build it.
+5. **N5** telemetry redaction and the report.
+6. **3.4** operator rules.
+7. **N6** cleanups.
+
+Each item ships with a failing test first, run with `-race`, as one commit.
+
 ## Work items
 
-### Phase 1: job lifecycle (in progress on the branch)
+Detailed specs. The re-evaluation above overrides them. Items it cuts or reshapes
+are kept here for the record and marked.
+
+### Phase 1: job lifecycle (done)
 
 **1.1 Bounded wait after cancel or exit (F1, F4). Done.**
 `configureProcessTree` sets `cmd.WaitDelay = processKillGrace + processWaitSlack`.
@@ -63,7 +218,7 @@ Context cancellation sends SIGTERM to the process group and SIGKILL after
 cancels jobs in parallel. Foreground stream-budget kills stay immediate.
 Tests: `TestJobCancelSendsSIGTERMFirst`, `TestJobCancelEscalatesToSIGKILL`.
 
-**1.3 Concurrent request handling (F2). In progress.**
+**1.3 Concurrent request handling (F2). Done.**
 - `Serve` becomes `serve(ctx, in, out)` for testability (done).
 - Dispatch `run`, `find`, `job_wait` and `job_cancel` in goroutines. Every other
   method stays inline, so pipelined `job_start` then `job_get` keeps its order.
@@ -77,7 +232,8 @@ Tests: `TestJobCancelSendsSIGTERMFirst`, `TestJobCancelEscalatesToSIGKILL`.
   `io.Pipe` is unbuffered and hides the bug.
 - Run the suite with `-race`.
 
-**1.4 Orphan handling after SIGKILL of weir (F8). Not started.**
+**1.4 Orphan handling after SIGKILL of weir (F8). Cut.** *Rare, and a startup
+sweep can kill the wrong process after PID reuse. Documented as a limitation.*
 Options: record PGID in the job file (already done) and kill stale process
 groups on startup after verifying the PID's start time; or set `Pdeathsig` on
 Linux. macOS has no `Pdeathsig`, so the startup sweep is the portable choice.
@@ -290,13 +446,17 @@ survive a weir crash.
 
 ### Phase 3: policy that matches the habits we want to break
 
-**3.1 Host-wide search denial.**
+*Written before the re-evaluation. 3.2, 3.3 and 3.5 are cut. 3.1 and 3.4 are
+reshaped into the rules engine and the N-items.*
+
+**3.1 Host-wide search denial.** *Reshaped: make `find` easy to use well first,
+then refuse host-wide roots with the corrected call.*
 `find` already rejects `/`, `/proc`, `/sys`, `/dev`. Extend the default deny
 list to `~`, `/Users`, `/home`, and the system root of any mounted volume.
 Apply the same check to `rg` and `rg --files` when the path argument resolves
 to a denied root, with the message "Ask the user for a narrower path."
 
-**3.2 Per-subcommand flag policy (F5).**
+**3.2 Per-subcommand flag policy (F5).** *Cut. Security, not habit.*
 Allow entries gain a flag deny list, for example
 `git:status;log;diff!--output,--ext-diff,--no-index` and `rg!--pre,--pre-glob`.
 Flags are checked at any position after the subcommand, including `--flag=value`
@@ -304,13 +464,15 @@ and combined short forms where relevant. Unknown flags are allowed by default,
 so the deny list stays small and legible.
 Default recommended config updated in the README.
 
-**3.3 Environment policy (F6).**
+**3.3 Environment policy (F6).** *Cut, except redacting `env` values in
+telemetry (N5). Security, not habit.*
 - Deny these caller-supplied `env` keys: `PATH`, `LD_*`, `DYLD_*`, `GIT_*`,
   `RIPGREP_CONFIG_PATH`, `DENO_*`, `SHELL`, `HOME`.
 - Redact `env` values in telemetry and job records. Keep names only.
 - Denied keys return the same Swamp-first style feedback as a denied command.
 
-**3.4 Rule-aware denial messages.**
+**3.4 Rule-aware denial messages.** *Reshaped into a small rules engine that
+the built-in rules also use.*
 A denial may carry a configured explanation. Weir reads an optional
 `--rules-file` of pattern-to-message entries (JSON). Weir ships no project
 text. Example entries a team might write: writes to `/tmp` map to "Put scratch
@@ -318,7 +480,7 @@ files under the project's work directory"; `find /` maps to "Host-wide searches
 are not allowed. Ask for a narrower path." The default denial text for `find /`
 and the other built-in checks is generic and does not need this file.
 
-**3.5 Writes outside the project.**
+**3.5 Writes outside the project.** *Cut. Operators can write a rule.*
 For allowed commands with a known output flag (`git diff --output`, `rg`
 redirection is not possible), reject targets outside the request `cwd` or the
 log directory. Deliberately narrow, as part of 3.2.
@@ -333,7 +495,8 @@ no internal imports, and `origin` already points to GitHub, so nothing else
 changes. Confirm with `go build`, `go vet`, and `go test -race`. Do this as its
 own commit.
 
-**4.2 README and PLAN updates.**
+**4.2 README and PLAN updates.** *README rewritten around the goal and brought
+up to date. Keep it current as features land.*
 Document the new flags, tools, and recommended config. Record the first
 review findings that remain open as known limitations.
 
@@ -341,32 +504,25 @@ review findings that remain open as known limitations.
 `PLAN.md` lists this as acceptance evidence for jobs and the repo does not
 have it. Add it behind a build tag or skip when `swamp` is not installed.
 
-## Order and dependencies
-
-1. 1.3 (finish), then 1.4 if wanted.
-2. 4.1 (module path), small and independent. Can go first if preferred.
-3. 2.3 (garbage collection and the log store), then 2.1 and 2.2 together, then
-   2.4 (depends on 2.1's log format). Always-logging does not ship without
-   the disk ceiling.
-4. 3.1, 3.2, 3.3, then 3.4 and 3.5.
-5. 4.2 and 4.3 last.
-
-Each item ships with a failing test first, run with `-race`, as one commit.
-
 ## Working rules for this effort
 
-- Go commands write to `./work/*.log` and are filtered afterward. No pipes from
-  command output, no scratch files outside `./work/`.
+- Go commands write to a log file and are filtered afterward, not piped.
 - Nothing is pushed or opened as a PR without Jeremy's OK.
-- Policy items (Phase 3) are ergonomics, not a sandbox. The README keeps saying so.
+- Each item ships with a failing test first, run with `-race`, as one commit.
 
 ## Open questions for Jeremy
 
-1. Default log location: per-user state directory with one subdirectory per
-   project (as now planned), or inside the project tree by default?
-2. ~~Should `run` auto-log every call?~~ Decided: always, provided garbage
-   collection (2.3) ships first. See the Phase 2 design goals.
-3. For 1.4, accept a startup sweep of stale process groups, or leave orphans as
-   a documented limitation?
-4. Should the concurrency cap and grace periods be flags, or fixed constants?
-5. Land these as separate PRs per phase, or one branch?
+1. **Default log location.** Today: `$XDG_STATE_HOME/weir/logs`, falling back to
+   `~/.local/state/weir/logs`. The alternatives are a prefixed directory under
+   `/tmp` (for example `/tmp/weir-<user>`) or inside the project tree.
+   - The state directory survives reboots and weir's own retention rules apply.
+   - `/tmp` is cleaned by the operating system on its own schedule, so evidence
+     can vanish earlier or later than weir intends. It needs a per-user 0700
+     directory.
+   - `~/.local/state` is not a macOS convention. `~/Library/Caches` is closer
+     for disposable data.
+2. **N1.** Is translating `cmd | head -N` into a filter right, or should weir
+   only teach? Translation is cheaper for the agent. Teaching keeps the agent's
+   habit unchanged.
+3. **N2.** What should `filters` mean for a command that outlives the soft wait?
+4. Separate PRs per phase, or one branch?
