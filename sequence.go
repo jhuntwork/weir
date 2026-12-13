@@ -68,8 +68,8 @@ func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolR
 		s.metrics.Record(refusedMetricsEvent(args, &logged))
 		return errorResult(fmt.Sprintf("Not run: nothing in this `&&` chain ran, because `%s` would be refused on its own.\n%s%s", step, ref.Message, breakdown))
 	}
-	if len(args.Filters) > 0 || args.Stdin != "" {
-		return errorResult("filters and stdin belong to one command, and this call has several joined by `&&`. Nothing was run. Put them on the step they are for with steps: run {\"steps\":[{\"command\":\"...\",\"filters\":[...]}, ...]}")
+	if len(args.Filters) > 0 || args.Stdin != "" || len(args.OkExit) > 0 {
+		return errorResult("filters, stdin and ok_exit belong to one command, and this call has several joined by `&&`. Nothing was run. Put them on the step they are for with steps: run {\"steps\":[{\"command\":\"...\",\"filters\":[...]}, ...]}")
 	}
 
 	var steps []runArgs
@@ -126,13 +126,16 @@ func (s *Server) handleChain(ctx context.Context, args runArgs, c *chain) *ToolR
 
 // handleSteps runs the steps a call gave.
 func (s *Server) handleSteps(ctx context.Context, args runArgs) *ToolResult {
-	if len(args.Filters) > 0 || args.Stdin != "" {
-		return errorResult("with steps, filters and stdin go on the step they are for, not on the call. Nothing was run.")
+	if len(args.Filters) > 0 || args.Stdin != "" || len(args.OkExit) > 0 {
+		return errorResult("with steps, filters, stdin and ok_exit go on the step they are for, not on the call. Nothing was run.")
 	}
 	steps := make([]runArgs, 0, len(args.Steps))
 	for i, st := range args.Steps {
 		if st.Command == "" {
 			return errorResult(fmt.Sprintf("step %d has no command. Nothing was run.", i+1))
+		}
+		if err := checkOkExit(st.OkExit); err != nil {
+			return errorResult(fmt.Sprintf("step %d: %s", i+1, err))
 		}
 		step := args
 		step.Steps = nil
@@ -142,6 +145,7 @@ func (s *Server) handleSteps(ctx context.Context, args runArgs) *ToolResult {
 		step.Filters = st.Filters
 		step.Stdin = st.Stdin
 		step.MergeStderr = args.MergeStderr || st.MergeStderr
+		step.OkExit = st.OkExit
 		steps = append(steps, step)
 	}
 	return s.runSequence(ctx, args, steps, "", "")
@@ -338,6 +342,8 @@ func stepStatus(o runOutcome) string {
 		return "failed: " + strings.SplitN(o.err.Error(), "\n", 2)[0]
 	case o.result != nil && o.result.TimedOut:
 		return "timed out"
+	case o.result != nil && o.result.ExitAllowed:
+		return fmt.Sprintf("exit %d (allowed)", o.result.ExitCode)
 	case o.result != nil:
 		return fmt.Sprintf("exit %d", o.result.ExitCode)
 	}

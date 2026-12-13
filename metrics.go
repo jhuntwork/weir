@@ -31,6 +31,7 @@ type MetricsEvent struct {
 	Translated        []string          `json:"translated,omitempty"` // shell habits turned into options
 	Allowed           bool              `json:"allowed"`
 	Filters           []filterArg       `json:"filters,omitempty"`
+	OkExit            []int             `json:"ok_exit,omitempty"`
 	ExitCode          *int              `json:"exit_code,omitempty"`
 	DurationMs        int64             `json:"duration_ms,omitempty"`
 	OutputLinesPre    int               `json:"output_lines_pre,omitempty"`

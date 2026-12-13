@@ -26,6 +26,7 @@ type RunResult struct {
 	FilteredLines   int         `json:"-"` // lines the filters let through, before the view bounded them
 	ViewNotes       []string    `json:"-"`
 	TimedOut        bool        `json:"-"`
+	ExitAllowed     bool        `json:"-"` // a non-zero exit the call's ok_exit counts as success
 	Translation     string      `json:"-"` // what a shell habit in the command became
 	Hint            string      `json:"-"` // what to do next, shown after the result
 	Log             *RunLogInfo `json:"-"`

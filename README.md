@@ -397,10 +397,19 @@ directory and defaults to the directory weir was started in. A `run` that reache
 an explicit `timeout` is stopped, and the response gives the `job_start` call that
 runs the same command with no time limit.
 
+`ok_exit` lists exit codes besides 0 that count as success, for commands whose
+exit status is an answer: `rg` and `grep` exit 1 when nothing matches, `git diff
+--quiet` and `cmp` when their inputs differ, `test` when its condition is false.
+The response then shows `exit_code=1 (allowed by ok_exit)`, and a run handed over
+as a job ends as a job that succeeded. Any other status is still a failure, so
+`rg`'s exit 2 for a bad pattern or a missing path still is. With `steps`, below,
+`ok_exit` goes on the step: a step that exits with one of its codes does not stop
+the sequence, and its line says `exit 1 (allowed)`. An `&&` chain cannot carry it.
+
 Instead of `command`, a call can give `steps`: a list of commands run in order,
 stopping at the first that fails, as `&&` does. Each step takes `command`, and
-optionally `cwd` (relative to the call's), `env`, `stdin`, `filters` and
-`merge_stderr`. On the call, `timeout` covers the whole sequence, and
+optionally `cwd` (relative to the call's), `env`, `stdin`, `filters`,
+`merge_stderr` and `ok_exit`. On the call, `timeout` covers the whole sequence, and
 `merge_stderr`, `max_lines` and `max_bytes` apply to every step. Every step is
 checked before the first one starts. A sequence still running at the soft wait
 is handed over as one job: `job_get` shows the step it is on, and `job_wait`

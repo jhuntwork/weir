@@ -35,6 +35,9 @@ func (r refuser) call(tool string, s suggestion) string {
 	if tool == "run" {
 		s.Filters = append(append([]filterArg(nil), s.Filters...), b.Filters...)
 		s.MergeStderr = s.MergeStderr || b.MergeStderr
+		if s.OkExit == nil {
+			s.OkExit = b.OkExit
+		}
 		if s.MaxLines == nil {
 			s.MaxLines = b.MaxLines
 		}
@@ -55,7 +58,8 @@ type suggestion struct {
 	MaxLines *int              `json:"max_lines,omitempty"`
 	MaxBytes *int              `json:"max_bytes,omitempty"`
 	// MergeStderr is shown after the other options, so a call reads naturally.
-	MergeStderr bool `json:"merge_stderr,omitempty"`
+	MergeStderr bool  `json:"merge_stderr,omitempty"`
+	OkExit      []int `json:"ok_exit,omitempty"`
 }
 
 func callText(tool string, s suggestion) string {
