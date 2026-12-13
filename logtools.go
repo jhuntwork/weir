@@ -66,7 +66,7 @@ func finishRunLog(rl *runLog, result *RunResult, execErr error, stderrOverBudget
 	exit, fit := -1, false
 	if result != nil {
 		exit = result.ExitCode
-		failed = failed || exit != 0
+		failed = failed || (exit != 0 && !result.ExitAllowed)
 		fit = execErr == nil && !result.Truncated && !result.Filtered && !result.StderrTruncated && !stderrOverBudget
 	}
 	var oe outcomeError

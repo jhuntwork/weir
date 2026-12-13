@@ -185,6 +185,9 @@ func runEnd(cancelRequested bool, result *RunResult, execErr error, timeoutSec i
 	}
 	if result.ExitCode != 0 {
 		exit := result.ExitCode
+		if result.ExitAllowed {
+			return JobSucceeded, &exit, ""
+		}
 		return JobFailed, &exit, fmt.Sprintf("exit status %d", exit)
 	}
 	return JobSucceeded, nil, ""

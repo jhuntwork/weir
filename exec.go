@@ -25,6 +25,7 @@ type RunResult struct {
 	Shaped          bool        `json:"-"` // Stdout is a head-and-tail view built from the log
 	ViewNotes       []string    `json:"-"`
 	TimedOut        bool        `json:"-"`
+	ExitAllowed     bool        `json:"-"` // a non-zero exit the call's ok_exit counts as success
 	Translation     string      `json:"-"` // what a shell habit in the command became
 	Hint            string      `json:"-"` // what to do next, shown after the result
 	Log             *RunLogInfo `json:"-"`

@@ -71,6 +71,11 @@ func (s *Server) registerTools() {
 					"type":        "integer",
 					"description": "Maximum output bytes to return after filters. 0 for unlimited. Omit to use the configured default.",
 				},
+				"ok_exit": map[string]any{
+					"type":        "array",
+					"items":       map[string]any{"type": "integer"},
+					"description": "Non-zero exit codes that count as success, for a command whose exit status is an answer: [1] for rg or grep finding nothing, git diff --quiet finding changes, or test being false. 0 always counts. In steps, a step exiting with one of them does not stop the sequence.",
+				},
 				"steps": map[string]any{
 					"type":        "array",
 					"description": "Instead of command: commands to run in order, stopping at the first that fails, as `&&` does. Each is an ordinary run with its own stored output. The response shows the step that failed, or the last one, in full. timeout covers the whole sequence; merge_stderr, max_lines and max_bytes apply to every step.",
@@ -83,6 +88,7 @@ func (s *Server) registerTools() {
 							"stdin":        map[string]any{"type": "string"},
 							"filters":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
 							"merge_stderr": map[string]any{"type": "boolean"},
+							"ok_exit":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "As ok_exit on a single run: exit codes besides 0 that do not stop the sequence."},
 						},
 						"required": []string{"command"},
 					},
@@ -152,6 +158,9 @@ type runArgs struct {
 	MergeStderr bool `json:"merge_stderr,omitempty"`
 	// Stdin is text for the command to read, as a here-document would give it.
 	Stdin string `json:"stdin,omitempty"`
+	// OkExit lists non-zero exit codes that count as success: the answer a
+	// command gives, such as rg's 1 for no match, rather than a failure.
+	OkExit []int `json:"ok_exit,omitempty"`
 
 	// Steps run one after another, stopping at the first that fails, as `&&`
 	// does. Each takes command, cwd, env, stdin and filters. With steps there
@@ -174,7 +183,8 @@ type stepArgs struct {
 	Stdin   string            `json:"stdin,omitempty"`
 	Filters []filterArg       `json:"filters,omitempty"`
 	// MergeStderr is shown after the other options, so a step reads naturally.
-	MergeStderr bool `json:"merge_stderr,omitempty"`
+	MergeStderr bool  `json:"merge_stderr,omitempty"`
+	OkExit      []int `json:"ok_exit,omitempty"`
 }
 
 type filterArg struct {
@@ -195,6 +205,7 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 		RequestedMaxLines: args.MaxLines,
 		RequestedMaxBytes: args.MaxBytes,
 		Filters:           args.Filters,
+		OkExit:            args.OkExit,
 		SequenceID:        args.SequenceID,
 		Step:              args.Step,
 	}
@@ -251,6 +262,9 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 	if args.MaxBytes != nil && *args.MaxBytes < 0 {
 		return errorResult("max_bytes must be non-negative")
 	}
+	if err := checkOkExit(args.OkExit); err != nil {
+		return errorResult(err.Error())
+	}
 	// From here cwd is where the command runs, absolute, so records and the
 	// duplicate-run check name the real directory even when the call left it out.
 	args.CwdRequested = args.Cwd
@@ -288,7 +302,7 @@ func (s *Server) handleRun(ctx context.Context, params json.RawMessage) *ToolRes
 func refusalBase(args runArgs) suggestion {
 	return suggestion{
 		Cwd: shownCwd(args.Cwd), Env: args.Env, Filters: args.Filters, MergeStderr: args.MergeStderr,
-		Timeout: args.Timeout, MaxLines: args.MaxLines, MaxBytes: args.MaxBytes,
+		Timeout: args.Timeout, MaxLines: args.MaxLines, MaxBytes: args.MaxBytes, OkExit: args.OkExit,
 	}
 }
 
@@ -441,7 +455,31 @@ type runOutcome struct {
 
 // failed reports whether the run ended in a way that stops a sequence.
 func (o runOutcome) failed() bool {
-	return o.err != nil || o.result == nil || o.result.ExitCode != 0 || o.result.TimedOut
+	return o.err != nil || o.result == nil || o.result.TimedOut || (o.result.ExitCode != 0 && !o.result.ExitAllowed)
+}
+
+// checkOkExit refuses exit codes a process cannot exit with.
+func checkOkExit(codes []int) error {
+	for _, c := range codes {
+		if c < 0 || c > 255 {
+			return fmt.Errorf("ok_exit lists %d, and an exit status is from 0 to 255. Nothing was run.", c)
+		}
+	}
+	return nil
+}
+
+// exitAllowed reports whether a command that ran to the end exited with a
+// status the call counts as success.
+func exitAllowed(result *RunResult, ok []int) bool {
+	if result == nil || result.TimedOut || result.ExitCode == 0 {
+		return false
+	}
+	for _, c := range ok {
+		if c == result.ExitCode {
+			return true
+		}
+	}
+	return false
 }
 
 // execPrepared runs a prepared command to the end under ctx, stores its log,
@@ -491,6 +529,10 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	args, result, err := f.args, f.result, f.err
 	durationMs := f.duration.Milliseconds()
 	stderrOver := result != nil && !stderrFits(result.Stderr, f.maxLines, f.maxBytes)
+	if err == nil && exitAllowed(result, args.OkExit) {
+		// Set before the log is stored, so the log is kept as a success's.
+		result.ExitAllowed = true
+	}
 	logInfo := finishRunLog(f.log, result, err, stderrOver)
 
 	if err != nil {
@@ -735,7 +777,11 @@ func formatResult(r *RunResult) string {
 
 	var meta []string
 	if r.ExitCode != 0 {
-		meta = append(meta, fmt.Sprintf("exit_code=%d", r.ExitCode))
+		if r.ExitAllowed {
+			meta = append(meta, fmt.Sprintf("exit_code=%d (allowed by ok_exit)", r.ExitCode))
+		} else {
+			meta = append(meta, fmt.Sprintf("exit_code=%d", r.ExitCode))
+		}
 	}
 	if r.Truncated {
 		if r.Shaped {
