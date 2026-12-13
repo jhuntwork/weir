@@ -42,7 +42,7 @@ func (s *Server) registerTools() {
 				},
 				"filters": map[string]any{
 					"type":        "array",
-					"description": "Optional ordered list of output filters, applied left-to-right.",
+					"description": "Optional ordered list of output filters, applied left-to-right. They shape what the response shows; the stored log keeps the raw output.",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{
@@ -73,7 +73,7 @@ func (s *Server) registerTools() {
 				},
 				"steps": map[string]any{
 					"type":        "array",
-					"description": "Instead of command: commands to run in order, stopping at the first that fails, as `&&` does. Each is an ordinary run with its own stored output. The response shows the step that failed, or the last one, in full. timeout covers the whole sequence; merge_stderr, max_lines and max_bytes apply to every step.",
+					"description": "Instead of command: commands to run in order, stopping at the first that fails, as `&&` does. Each is an ordinary run with its own stored output. The response shows the step that failed, or the last one, in full, and an earlier step's output after its filters when that is short. timeout covers the whole sequence; merge_stderr, max_lines and max_bytes apply to every step.",
 					"items": map[string]any{
 						"type": "object",
 						"properties": map[string]any{

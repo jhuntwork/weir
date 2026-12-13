@@ -239,9 +239,10 @@ a `cd DIR` in the chain becomes the `cwd` of the commands after it, and a pipe,
 `NAME=value` or here-document belongs to the command it is written on. The whole
 chain is checked before anything runs, so if any part of it would be refused on
 its own, none of it runs. The response gives one line for each step that passed,
-then the step that failed, or the last step, in full. A step that passed and
-printed at most 3 lines and 300 bytes is shown with its output instead of a
-pointer to its log, up to 2 KiB for all such steps. It is reported as the
+then the step that failed, or the last step, in full. When what a step that
+passed would show, after its filters, is at most 10 lines and 1 KiB, it is shown
+in place of a pointer to its log, up to 2 KiB for all such steps. A pointer to a
+filtered step also says how many lines the filters let through. It is reported as the
 equivalent `steps` call (see [run](#run)).
 
 Everything else that needs a shell (`;`, `||`, redirects to files, `$(...)`,
@@ -406,7 +407,9 @@ is handed over as one job: `job_get` shows the step it is on, and `job_wait`
 returns the sequence's result. Telemetry has one record per step, sharing a
 `sequence_id`, with the step's number in `step`.
 
-Output can be post-processed through a chain of filters applied left-to-right:
+Output can be post-processed through a chain of filters applied left-to-right.
+Filters shape only what the response shows: the stored log keeps the command's
+raw output.
 
 | Filter   | Implementation | Description                                  |
 |----------|----------------|----------------------------------------------|
