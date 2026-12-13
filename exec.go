@@ -23,6 +23,7 @@ type RunResult struct {
 	Truncated       bool        `json:"truncated,omitempty"`
 	StderrTruncated bool        `json:"stderr_truncated,omitempty"`
 	Shaped          bool        `json:"-"` // Stdout is a head-and-tail view built from the log
+	FilteredLines   int         `json:"-"` // lines the filters let through, before the view bounded them
 	ViewNotes       []string    `json:"-"`
 	TimedOut        bool        `json:"-"`
 	Translation     string      `json:"-"` // what a shell habit in the command became
@@ -169,6 +170,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 	var truncated bool
 	var viewNotes []string
 	shaped := false
+	filteredLines := 0
 	if len(p.Filters) > 0 && sinks.Durable {
 		// The full output is stored, so the response is a view of the filtered
 		// text: its start and its end, where the newest lines and failures are.
@@ -179,6 +181,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		if err == nil {
 			v := buildViewMarked(full, maxLines, maxBytes, filteredMarker)
 			output, truncated, viewNotes, shaped = v.Body, v.Omitted || v.Clipped > 0, v.Notes, true
+			filteredLines = countLines(full)
 		}
 	} else if len(p.Filters) > 0 {
 		output, truncated, err = ApplyFilterStreamWithLimits(stdout, p.Filters, maxLines, maxBytes, maxStreamBytes)
@@ -245,6 +248,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 				Truncated:       truncated,
 				StderrTruncated: stderr.truncated,
 				Shaped:          shaped,
+				FilteredLines:   filteredLines,
 				ViewNotes:       viewNotes,
 			}, nil
 		}
@@ -263,6 +267,7 @@ func executeWithSinks(ctx context.Context, cfg *Config, p *Parsed, timeoutSec, m
 		Truncated:       truncated,
 		StderrTruncated: stderr.truncated,
 		Shaped:          shaped,
+		FilteredLines:   filteredLines,
 		ViewNotes:       viewNotes,
 	}, nil
 }

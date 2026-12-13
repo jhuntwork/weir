@@ -262,7 +262,7 @@ func TestShortStepOutputIsShownInline(t *testing.T) {
 	text, isErr := call(t, s, "run", map[string]any{"cwd": dir, "steps": []map[string]any{
 		{"command": "printf 'a\\033[31mred\\033[0m\\nb\\n'"},
 		{"command": "sh -c 'echo warn >&2'"},
-		{"command": "seq 1 4"},
+		{"command": "seq 1 11"},
 		{"command": "echo last"},
 	}})
 	if isErr {
@@ -271,7 +271,7 @@ func TestShortStepOutputIsShownInline(t *testing.T) {
 	for _, want := range []string{
 		"  1. `printf 'a\\033[31mred\\033[0m\\nb\\n'`: exit 0\n     ared\n     b\n",
 		"  2. `sh -c 'echo warn >&2'`: exit 0\n     [stderr] warn\n",
-		"  3. `seq 1 4`: exit 0, 4 lines, log_query", // over the line limit: the pointer
+		"  3. `seq 1 11`: exit 0, 11 lines, log_query", // over the line limit: the pointer
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
@@ -293,5 +293,46 @@ func TestInlineStepOutputHasATotalLimit(t *testing.T) {
 	}
 	if !strings.Contains(text, "exit 0, 1 line, log_query") {
 		t.Fatalf("steps past the total limit should get the pointer: %s", text)
+	}
+}
+
+func TestFilteredStepOutputIsShownInline(t *testing.T) {
+	s, _ := sequenceServer(t, nil)
+	text, isErr := call(t, s, "run", map[string]any{"cwd": t.TempDir(), "steps": []map[string]any{
+		{"command": "seq 1 500", "filters": []map[string]any{{"type": "grep", "expr": "^4[0-9]7$"}}},
+		{"command": "seq 1 8"},
+		{"command": "echo last"},
+	}})
+	if isErr {
+		t.Fatal(text)
+	}
+	for _, want := range []string{
+		"  1. `seq 1 500`: exit 0\n     407\n     417\n",
+		"     497\n  2. `seq 1 8`: exit 0\n     1\n",
+		"     8\n\nStep 3",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}
+
+func TestFilteredStepPointerSaysWhatTheFiltersKept(t *testing.T) {
+	s, _ := sequenceServer(t, nil)
+	text, isErr := call(t, s, "run", map[string]any{"cwd": t.TempDir(), "steps": []map[string]any{
+		{"command": "seq 1 500", "filters": []map[string]any{{"type": "grep", "expr": "^[0-9][0-9]$"}}},
+		{"command": "seq 1 500", "filters": []map[string]any{{"type": "grep", "expr": "nothing"}}},
+		{"command": "echo last"},
+	}})
+	if isErr {
+		t.Fatal(text)
+	}
+	for _, want := range []string{
+		"  1. `seq 1 500`: exit 0, 500 lines, 90 after filters, log_query",
+		"  2. `seq 1 500`: exit 0, 500 lines, none after filters, log_query",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
 	}
 }

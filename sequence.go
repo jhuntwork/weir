@@ -295,17 +295,19 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 // and maxInlineBytes bytes for one step, and maxInlineTotal for all of them, so
 // many short steps cannot add up to a large response.
 const (
-	maxInlineLines = 3
-	maxInlineBytes = 300
+	maxInlineLines = 10
+	maxInlineBytes = 1024
 	maxInlineTotal = 2048
 )
 
-// inlineOutput is a step's output, cleaned of terminal control codes the way
-// the bounded view cleans it, when it is short enough to show in place of the
-// pointer to its log. Stderr lines keep their prefix.
+// inlineOutput is what a step's response would show, when it is short enough
+// to show in place of the pointer to its log: its output after filters,
+// cleaned of terminal control codes the way the bounded view cleans it, with
+// stderr lines keeping their prefix. A view that left anything out, or carries
+// notes about the output, is not shown: the pointer leads to all of it.
 func inlineOutput(o runOutcome) ([]string, bool) {
 	r := o.result
-	if o.err != nil || r == nil || r.Truncated || r.Shaped || r.StderrTruncated {
+	if o.err != nil || r == nil || r.Truncated || r.StderrTruncated || len(r.ViewNotes) > 0 {
 		return nil, false
 	}
 	var lines []string
@@ -342,11 +344,23 @@ func stepStatus(o runOutcome) string {
 	return "failed"
 }
 
+// afterFilters says how many lines a step's filters let through, so a pointer
+// to the raw log still shows the filters did their work.
+func afterFilters(o runOutcome) string {
+	if len(o.p.filters) == 0 || o.result == nil || !o.result.Shaped {
+		return ""
+	}
+	if o.result.FilteredLines == 0 {
+		return ", none after filters"
+	}
+	return fmt.Sprintf(", %d after filters", o.result.FilteredLines)
+}
+
 // stepSummary is one line about a step that is not shown in full.
 func stepSummary(o runOutcome) string {
 	status := stepStatus(o)
 	if o.logInfo != nil {
-		return fmt.Sprintf("%s, %d %s, log_query {\"id\":%q}", status, o.logInfo.Lines, plural(int(o.logInfo.Lines), "line", "lines"), o.logInfo.ID)
+		return fmt.Sprintf("%s, %d %s%s, log_query {\"id\":%q}", status, o.logInfo.Lines, plural(int(o.logInfo.Lines), "line", "lines"), afterFilters(o), o.logInfo.ID)
 	}
 	if o.result != nil && o.result.Stdout == "" && o.result.Stderr == "" {
 		return status + ", no output"
