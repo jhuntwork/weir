@@ -11,8 +11,15 @@ import (
 	"unicode/utf8"
 )
 
+// objectSchema is a tool's input schema. A tool with no required arguments
+// leaves required out: JSON Schema wants an array there, and a nil slice would
+// be sent as null, which clients that validate tool lists reject.
 func objectSchema(properties map[string]any, required ...string) map[string]any {
-	return map[string]any{"type": "object", "properties": properties, "required": required}
+	schema := map[string]any{"type": "object", "properties": properties}
+	if len(required) > 0 {
+		schema["required"] = required
+	}
+	return schema
 }
 
 const (
