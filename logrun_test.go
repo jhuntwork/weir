@@ -19,6 +19,7 @@ func newLoggedServer(t *testing.T, mutate func(*Config)) *Server {
 		mutate(cfg)
 	}
 	s := NewServer(cfg, "test", nil)
+	t.Cleanup(s.jobs.Shutdown)
 	if s.logs == nil {
 		t.Fatal("server has no log store")
 	}

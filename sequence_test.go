@@ -30,7 +30,9 @@ func sequenceServer(t *testing.T, mutate func(*Config)) (*Server, string) {
 	if mutate != nil {
 		mutate(cfg)
 	}
-	return NewServer(cfg, "test", mc), metricsDir
+	s := NewServer(cfg, "test", mc)
+	t.Cleanup(s.jobs.Shutdown)
+	return s, metricsDir
 }
 
 func exists(path string) bool {

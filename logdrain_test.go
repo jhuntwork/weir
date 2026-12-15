@@ -85,7 +85,7 @@ func TestRunStreamBudgetStillStopsTheCommandWithoutALog(t *testing.T) {
 func TestRunDrainEndsAtTheTimeout(t *testing.T) {
 	s := newDrainServer(t, 1000)
 	start := time.Now()
-	text, isErr := runSh(t, s, "yes", map[string]any{
+	text, isErr := runSh(t, s, "seq 1 10000; exec sleep 10", map[string]any{
 		"timeout": 1,
 		"filters": []map[string]string{{"type": "sort", "expr": ""}},
 	})
