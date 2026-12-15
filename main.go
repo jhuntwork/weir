@@ -5,13 +5,26 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 )
 
+// Release builds set version with -ldflags. Go installs carry the module version.
+var version string
+
+func buildVersion() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && strings.HasPrefix(info.Main.Version, "v") {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "0.0.0-dev"
+}
+
 const (
-	version               = "0.3.0"
 	defaultMaxOutputBytes = 1 * 1024 * 1024
 	defaultMaxStreamBytes = 32 * 1024 * 1024
 	defaultMaxFindResults = 1000
@@ -29,10 +42,14 @@ const (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println(buildVersion())
+		return
+	}
 	cfg, mCfg, err := loadFromArgs()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] %v\n", err)
-		fmt.Fprintf(os.Stderr, "usage: weir [--run-allow cmd1,cmd2:sub1;sub2] [--run-deny cmd1,cmd2] [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
+		fmt.Fprintf(os.Stderr, "usage: weir --version | weir [--run-allow cmd1,cmd2:sub1;sub2] [--run-deny cmd1,cmd2] [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]\n")
 		os.Exit(1)
 	}
 
@@ -44,7 +61,7 @@ func main() {
 	}()
 
 	fmt.Fprintf(os.Stderr, "[weir] ready (%s)\n", readyMessage(cfg))
-	server := NewServer(cfg, version, metrics)
+	server := NewServer(cfg, buildVersion(), metrics)
 	if err := server.Serve(context.Background()); err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] error: %v\n", err)
 		os.Exit(1)
