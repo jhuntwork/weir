@@ -30,8 +30,8 @@ Counter = collections.Counter
 
 SOFT_WAIT_MS = 20_000
 RERUN_WINDOW = timedelta(minutes=10)
-# Interpreters that read a script on stdin: the same command text is a
-# different program each time, so it is not a rerun.
+# Interpreters that read a script on stdin: the same command text can be a
+# different program each time, so without a stdin digest it is not a rerun.
 STDIN_INTERPRETERS = {"python3", "python", "node", "deno", "ruby", "perl"}
 
 BASH_HABITS = [
@@ -188,16 +188,21 @@ def report_metrics(rep, records):
 
     rep.section("Reruns (same command and cwd within 10 min)")
     last, reruns = {}, []
+    skipped = 0
     for r in runs:
-        if r.get("executable") in STDIN_INTERPRETERS:
+        # Records with stdin_sha256 can be compared by their stdin. Older records
+        # of interpreters cannot: their script was not recorded.
+        if r.get("executable") in STDIN_INTERPRETERS and not r.get("stdin_sha256"):
+            skipped += 1
             continue
-        key = (r.get("command"), r.get("cwd"))
+        key = (r.get("command"), r.get("cwd"), r.get("stdin_sha256"))
         if key in last and parse_ts(r["ts"]) - parse_ts(last[key]["ts"]) < RERUN_WINDOW:
             reruns.append((r, last[key]))
         last[key] = r
     changed = [r for r, p in reruns
                if r.get("filters") != p.get("filters") or r.get("requested_max_lines") != p.get("requested_max_lines")]
-    rep.add(f"{len(reruns)} reruns, not counting {', '.join(sorted(STDIN_INTERPRETERS))} (their stdin differs). "
+    rep.add(f"{len(reruns)} reruns, matching stdin by its digest; {skipped} interpreter runs from before "
+            f"stdin_sha256 was recorded left out. "
             f"After a truncated view: {sum(1 for _, p in reruns if p.get('truncated'))}. "
             f"With different filters or max_lines (a guess at the output size): {len(changed)}.")
     rep.add(f"Most repeated: {top(Counter(r.get('command', '')[:60] for r, _ in reruns), 6)}")

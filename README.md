@@ -344,7 +344,10 @@ own directory when the call left it out; `cwd_requested` keeps what the call
 sent, if anything. Each record holds the command text and arguments exactly as
 the caller sent them, so a credential passed as an argument (for example
 `--password`) is recorded. Values of `env` entries, and of inline `NAME=value` prefixes in
-refused commands, are replaced with `[redacted]`; the names are kept. Files are
+refused commands, are replaced with `[redacted]`; the names are kept. A run's
+`stdin`, or its here-document, is not recorded. Its size (`stdin_bytes`) and
+the first 16 hex digits of its SHA-256 (`stdin_sha256`) are recorded instead,
+so the same script run twice can be told from two different ones. Files are
 created with mode 0600, in a 0700 directory when weir creates it, and weir
 tightens its own existing metrics files to 0600. If the directory cannot be
 used, weir starts without telemetry and says so on stderr.
