@@ -692,6 +692,9 @@ git push origin v0.4.0
 Use a suffix like `-rc.1` for a GitHub prerelease. Omit build metadata so
 the tag works with Go modules. Never move a published tag.
 
+GitHub Actions uses the latest stable Go release to build binaries. The Go
+version in `go.mod` sets the minimum supported version.
+
 GitHub Actions runs the tests, checks the embedded version, and publishes
 Linux and macOS archives for amd64 and arm64 with SHA-256 checksums and
 generated notes. To rehearse locally on Linux, run
