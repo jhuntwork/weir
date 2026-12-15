@@ -34,8 +34,10 @@ type MetricsEvent struct {
 	OkExit            []int             `json:"ok_exit,omitempty"`
 	ExitCode          *int              `json:"exit_code,omitempty"`
 	DurationMs        int64             `json:"duration_ms,omitempty"`
-	OutputLinesPre    int               `json:"output_lines_pre,omitempty"`
-	OutputLinesPost   int               `json:"output_lines_post,omitempty"`
+	OutputLinesPre    int               `json:"output_lines_pre,omitempty"`  // what the command printed
+	OutputLinesPost   int               `json:"output_lines_post,omitempty"` // what the response shows
+	OutputBytesPre    int               `json:"output_bytes_pre,omitempty"`
+	OutputBytesPost   int               `json:"output_bytes_post,omitempty"`
 	Truncated         bool              `json:"truncated,omitempty"`
 	StderrTruncated   bool              `json:"stderr_truncated,omitempty"`
 	// find-specific fields
