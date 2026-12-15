@@ -222,10 +222,13 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 	// Waiting for a job and wanting its result are the same intent, so the output
 	// comes with the wait unless the caller says it does not want it.
 	if (p.IncludeOutput == nil || *p.IncludeOutput) && isTerminal(j.State) {
-		return jobText(struct {
+		output, views := s.jobOutput(j)
+		answer := jobText(struct {
 			*jobMetadata
 			Output string `json:"output,omitempty"`
-		}{metadataFor(j), s.jobOutput(j)}).withJob(j)
+		}{metadataFor(j), output}).withJob(j)
+		answer.stepViews = views
+		return answer
 	}
 	return metadataText(j)
 }

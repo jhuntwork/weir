@@ -255,14 +255,18 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 		}
 		fmt.Fprintf(&b, "Step %d of %d %s: `%s`. The steps after it did not run.\n", len(outs), n, how, o.p.args.Command)
 	}
+	views := make([]StepView, len(outs))
 	inlineLeft := maxInlineTotal
 	for i, o := range outs {
+		views[i] = StepView{Step: i + 1, View: "main"}
 		if i == shownIdx {
 			continue
 		}
 		// A step run for its answer (git rev-parse, rg -c) prints less than the
 		// pointer to its log would take, so show it instead.
-		if lines, ok := inlineOutput(o); ok && len(strings.Join(lines, "\n")) <= inlineLeft {
+		lines, reason := inlineOutput(o, inlineLeft)
+		if reason == "" {
+			views[i].View = "inline"
 			inlineLeft -= len(strings.Join(lines, "\n"))
 			fmt.Fprintf(&b, "  %d. `%s`: %s\n", i+1, o.p.args.Command, stepStatus(o))
 			for _, line := range lines {
@@ -271,6 +275,10 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 			continue
 		}
 		fmt.Fprintf(&b, "  %d. `%s`: %s\n", i+1, o.p.args.Command, stepSummary(o))
+		views[i].View, views[i].Reason = "summary", reason
+		if o.logInfo != nil {
+			views[i].View = "pointer"
+		}
 	}
 	isErr := false
 	if shownIdx >= 0 {
@@ -289,10 +297,17 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 		reference = outs[shownIdx].logInfo.reference()
 	}
 	text := fitWire(b.String(), reference)
+	var answer *ToolResult
 	if isErr {
-		return errorResult(text)
+		answer = errorResult(text)
+	} else {
+		answer = textResult(text)
 	}
-	return textResult(text)
+	// A wire cap can cut through a step. Avoid reporting unverified views.
+	if text == b.String() {
+		answer.stepViews = views
+	}
+	return answer
 }
 
 // An earlier step's output is shown inline when it is at most maxInlineLines
@@ -311,10 +326,15 @@ const (
 // cleaned of terminal control codes the way the bounded view cleans it, with
 // stderr lines keeping their prefix. A view that left anything out, or carries
 // notes about the output, is not shown: the pointer leads to all of it.
-func inlineOutput(o runOutcome) ([]string, bool) {
+func inlineOutput(o runOutcome, remaining int) ([]string, string) {
 	r := o.result
-	if o.err != nil || r == nil || r.Truncated || r.StderrTruncated || len(r.ViewNotes) > 0 {
-		return nil, false
+	switch {
+	case o.err != nil || r == nil:
+		return nil, "error"
+	case r.Truncated || r.StderrTruncated:
+		return nil, "truncated"
+	case len(r.ViewNotes) > 0:
+		return nil, "notes"
 	}
 	var lines []string
 	for _, l := range splitOutputLines(r.Stdout) {
@@ -323,10 +343,20 @@ func inlineOutput(o runOutcome) ([]string, bool) {
 	for _, l := range splitOutputLines(r.Stderr) {
 		lines = append(lines, stderrPrefix+cleanLine(l))
 	}
-	if len(lines) == 0 || len(lines) > maxInlineLines || len(strings.Join(lines, "\n")) > maxInlineBytes {
-		return nil, false
+	switch {
+	case len(lines) == 0:
+		return nil, "empty"
+	case len(lines) > maxInlineLines:
+		return nil, "line_limit"
 	}
-	return lines, true
+	size := len(strings.Join(lines, "\n"))
+	switch {
+	case size > maxInlineBytes:
+		return nil, "byte_limit"
+	case size > remaining:
+		return nil, "shared_limit"
+	}
+	return lines, ""
 }
 
 func splitOutputLines(s string) []string {

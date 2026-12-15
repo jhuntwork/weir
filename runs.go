@@ -122,9 +122,9 @@ func isTerminal(state JobState) bool {
 // include_output. A run that was adopted returns exactly what run would have
 // returned. Any other job gets a view of what it printed, read from its stored
 // log when there is one.
-func (s *Server) jobOutput(j *Job) string {
+func (s *Server) jobOutput(j *Job) (string, []StepView) {
 	if resp, ok := s.jobs.runResponse(j.ID); ok && len(resp.Content) > 0 {
-		return resp.Content[0].Text
+		return resp.Content[0].Text, resp.stepViews
 	}
 	lines, bytes := defaultQueryLines, defaultQueryBytes
 	if s.config.Defaults.ViewLines > 0 {
@@ -161,7 +161,7 @@ func (s *Server) jobOutput(j *Job) string {
 	for _, n := range v.Notes {
 		out += n + "\n"
 	}
-	return fitWire(out, "read it with job_logs or log_query")
+	return fitWire(out, "read it with job_logs or log_query"), nil
 }
 
 // interimOutput is the last lines of a command's output so far, through its
