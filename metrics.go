@@ -28,6 +28,7 @@ type MetricsEvent struct {
 	// Client and ClientVersion are what that client said in initialize.
 	Session           string            `json:"session,omitempty"`
 	Client            string            `json:"client,omitempty"`
+	ServerVersion     string            `json:"server_version,omitempty"`
 	ClientVersion     string            `json:"client_version,omitempty"`
 	Tool              string            `json:"tool"`
 	Command           string            `json:"command,omitempty"`
@@ -132,6 +133,7 @@ type MetricsCollector struct {
 	session       string
 	client        string
 	clientVersion string
+	serverVersion string
 }
 
 // SetClient records which client this weir serves, from initialize. Records
@@ -221,6 +223,7 @@ func (mc *MetricsCollector) Record(event MetricsEvent) {
 
 	mc.mu.Lock()
 	defer mc.mu.Unlock()
+	event.ServerVersion = mc.serverVersion
 	event.Session, event.Client, event.ClientVersion = mc.session, mc.client, mc.clientVersion
 
 	data, err := json.Marshal(event)

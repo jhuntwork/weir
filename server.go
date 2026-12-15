@@ -123,6 +123,11 @@ type Server struct {
 }
 
 func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
+	if metrics != nil {
+		metrics.mu.Lock()
+		metrics.serverVersion = version
+		metrics.mu.Unlock()
+	}
 	s := &Server{
 		config:   cfg,
 		version:  version,
