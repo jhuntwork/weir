@@ -566,8 +566,6 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 			callText("job_start", suggestion{Command: args.Command, Cwd: shownCwd(args.Cwd), Env: args.Env, Timeout: &zero})
 	}
 
-	// Count output lines for metrics.
-	outputLines := countLines(result.Stdout)
 	exitCode := result.ExitCode
 
 	event := runMetricsEvent(args, f.basename, f.parts)
@@ -578,8 +576,7 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	}
 	event.Translated = append(append([]string(nil), args.Translated...), event.Translated...)
 	event.DurationMs = durationMs
-	event.OutputLinesPre = outputLines
-	event.OutputLinesPost = outputLines // same if no filters changed line count at this level
+	recordOutputSizes(&event, result, logInfo, len(f.filters) > 0)
 	event.Truncated = result.Truncated
 	event.StderrTruncated = result.StderrTruncated
 	s.metrics.Record(event)
@@ -589,6 +586,25 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 		reference = logInfo.reference()
 	}
 	return textResult(fitWire(formatResult(result), reference)), logInfo
+}
+
+// recordOutputSizes puts in a run's record how much the command printed (pre)
+// and how much of it the response shows (post), in lines and bytes, so the
+// records show how much output weir kept out of the caller's context. The
+// stored log holds everything the command printed, stdout and stderr. Without
+// a log, what it printed is known only when the response holds all of it;
+// otherwise pre is left out.
+func recordOutputSizes(event *MetricsEvent, result *RunResult, logInfo *RunLogInfo, filtered bool) {
+	event.OutputLinesPost = countLines(result.Stdout) + countLines(result.Stderr)
+	event.OutputBytesPost = len(result.Stdout) + len(result.Stderr)
+	switch {
+	case logInfo != nil:
+		event.OutputLinesPre = int(logInfo.Lines)
+		event.OutputBytesPre = int(logInfo.RawBytes)
+	case !filtered && !result.Truncated && !result.StderrTruncated:
+		event.OutputLinesPre = event.OutputLinesPost
+		event.OutputBytesPre = event.OutputBytesPost
+	}
 }
 
 type findArgs struct {
