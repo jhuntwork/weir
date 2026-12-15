@@ -110,7 +110,34 @@ def command_name(r):
     return os.path.basename(words[0]) if words else None
 
 
+def report_calls(rep, calls):
+    """Call records: one per answered tools/call, with the size of the answer."""
+    rep.section("Weir metrics: calls")
+    if not calls:
+        rep.add("No call records (weir before session and response_bytes were recorded).")
+        return
+    sessions = Counter(c.get("session") for c in calls)
+    clients = Counter(f"{c.get('client') or '?'} {c.get('client_version') or ''}".strip() for c in calls)
+    rep.add(f"{len(calls)} calls in {len(sessions)} sessions. Clients: {top(clients, 5)}")
+    rep.add(f"Errors: {top(Counter(c.get('tool') for c in calls if c.get('is_error')))}; "
+            f"cancelled: {sum(1 for c in calls if c.get('cancelled'))}")
+    rep.add("Response sizes (bytes of text weir returned):")
+    by_tool = collections.defaultdict(list)
+    for c in calls:
+        if not c.get("cancelled"):
+            by_tool[c.get("tool")].append(c.get("response_bytes", 0))
+    for tool, sizes in sorted(by_tool.items(), key=lambda kv: -len(kv[1])):
+        rep.add(f"  {tool:12} {dist(sizes)}")
+    rep.add(f"  {'all':12} {dist([s for v in by_tool.values() for s in v])}")
+    per_session = [sum(c.get("response_bytes", 0) for c in calls if c.get("session") == s) for s in sessions]
+    counts = sorted(sessions.values())
+    rep.add(f"Per session: median {counts[len(counts) // 2]} calls, max {counts[-1]}; text returned {dist(per_session)}")
+
+
 def report_metrics(rep, records):
+    calls = [r for r in records if r.get("event") == "call"]
+    records = [r for r in records if r.get("event") != "call"]
+    report_calls(rep, calls)
     runs = [r for r in records if r.get("tool") == "run"]
     days = sorted({r["ts"][:10] for r in records})
     rep.section("Weir metrics")
