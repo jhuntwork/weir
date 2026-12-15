@@ -514,13 +514,14 @@ func (s *Server) execPrepared(ctx context.Context, p *preparedRun, handle *runHa
 	response, logInfo := s.finishRun(finishedRun{
 		args: p.args, basename: p.basename, parts: p.parts, filters: p.filters, log: rl, plan: p.plan,
 		result: result, err: execErr, duration: time.Since(start), maxLines: p.maxLines, maxBytes: p.maxBytes,
-		inSequence: inSequence,
+		inSequence: inSequence, jobID: handle.r.job.ID,
 	})
 	return runOutcome{p: p, result: result, err: execErr, response: response, logInfo: logInfo}
 }
 
 // finishedRun is everything known when a command has ended.
 type finishedRun struct {
+	jobID    string
 	args     runArgs
 	basename string
 	parts    []string
@@ -550,11 +551,15 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 	}
 	logInfo := finishRunLog(f.log, result, err, stderrOver)
 
+	event := runMetricsEvent(args, f.basename, f.parts)
+	event.JobID = f.jobID
+	if logInfo != nil {
+		event.LogID = logInfo.ID
+	}
+	event.Allowed = true
+	event.DurationMs = durationMs
 	if err != nil {
-		event := runMetricsEvent(args, f.basename, f.parts)
-		event.Allowed = true
 		event.RejectionReason = "execution_error"
-		event.DurationMs = durationMs
 		s.metrics.Record(event)
 		return errorResult(err.Error() + logInfo.errorSuffix()), logInfo
 	}
@@ -583,14 +588,11 @@ func (s *Server) finishRun(f finishedRun) (*ToolResult, *RunLogInfo) {
 
 	exitCode := result.ExitCode
 
-	event := runMetricsEvent(args, f.basename, f.parts)
-	event.Allowed = true
 	event.ExitCode = &exitCode
 	if f.plan != nil {
 		event.Translated = f.plan.Translated
 	}
 	event.Translated = append(append([]string(nil), args.Translated...), event.Translated...)
-	event.DurationMs = durationMs
 	recordOutputSizes(&event, result, logInfo, len(f.filters) > 0)
 	event.Truncated = result.Truncated
 	event.StderrTruncated = result.StderrTruncated

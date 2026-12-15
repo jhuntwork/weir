@@ -156,6 +156,7 @@ func (h *runHandle) finish(response *ToolResult, result *RunResult, execErr erro
 	if logInfo != nil {
 		r.job.LogID = logInfo.ID
 	}
+	response.withJob(r.job)
 	r.job.Stdout, r.job.StdoutCut = r.stdout.snapshot()
 	r.job.Stderr, r.job.StderrCut = r.stderr.snapshot()
 	if r.job.LogID != "" {

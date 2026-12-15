@@ -57,15 +57,68 @@ type MetricsEvent struct {
 	OutputBytesPost   int               `json:"output_bytes_post,omitempty"`
 	Truncated         bool              `json:"truncated,omitempty"`
 	StderrTruncated   bool              `json:"stderr_truncated,omitempty"`
+	JobID             string            `json:"job_id,omitempty"`
+	LogID             string            `json:"log_id,omitempty"`
 	// call record fields
-	ResponseBytes int  `json:"response_bytes,omitempty"` // text weir returned for the call
-	IsError       bool `json:"is_error,omitempty"`       // the answer was an error
-	Cancelled     bool `json:"cancelled,omitempty"`      // the client cancelled the call; no answer was sent
+	Outcome       string `json:"outcome,omitempty"`
+	Lines         string `json:"lines,omitempty"`
+	Grep          string `json:"grep,omitempty"`
+	Context       *int   `json:"context,omitempty"`
+	Stream        string `json:"stream,omitempty"`
+	IncludeOutput *bool  `json:"include_output,omitempty"`
+	Limit         *int   `json:"limit,omitempty"`
+	All           bool   `json:"all,omitempty"`
+	ResponseBytes int    `json:"response_bytes,omitempty"` // text weir returned for the call
+	IsError       bool   `json:"is_error,omitempty"`       // the answer was an error
+	Cancelled     bool   `json:"cancelled,omitempty"`      // the client cancelled the call; no answer was sent
 	// find-specific fields
 	Path          string         `json:"path,omitempty"`
 	FindParams    map[string]any `json:"params,omitempty"`
 	ResultCount   *int           `json:"result_count,omitempty"`
 	FindTruncated bool           `json:"find_truncated,omitempty"`
+}
+
+// recordSelectors keeps only the options relevant to each tool. In particular,
+// job_start may carry a command and environment, which don't belong here.
+func (e *MetricsEvent) recordSelectors(raw json.RawMessage) {
+	switch e.Tool {
+	case "log_query":
+		var p logQueryArgs
+		_ = json.Unmarshal(raw, &p)
+		e.LogID, e.Lines, e.Grep, e.Context, e.Stream, e.Filters = p.ID, p.Lines, p.Grep, p.Context, p.Stream, p.Filters
+		e.RequestedMaxLines, e.RequestedMaxBytes = p.MaxLines, p.MaxBytes
+		if e.Outcome == "" {
+			e.Outcome = "found"
+		}
+	case "log_list":
+		var p logListArgs
+		_ = json.Unmarshal(raw, &p)
+		e.CwdRequested, e.Limit, e.All = p.Cwd, p.Limit, p.All
+		if e.Outcome == "" {
+			e.Outcome = "listed"
+		}
+	case "job_start", "job_wait", "job_get", "job_cancel", "job_logs":
+		var p struct {
+			ID            string
+			Timeout       *int
+			IncludeOutput *bool `json:"include_output"`
+			MaxLines      *int  `json:"max_lines"`
+			MaxBytes      *int  `json:"max_bytes"`
+		}
+		_ = json.Unmarshal(raw, &p)
+		if e.Tool != "job_start" {
+			e.JobID = p.ID
+		}
+		if e.Tool == "job_wait" || e.Tool == "job_start" {
+			e.RequestedTimeout = p.Timeout
+		}
+		if e.Tool == "job_wait" {
+			e.IncludeOutput = p.IncludeOutput
+		}
+		if e.Tool == "job_logs" {
+			e.RequestedMaxLines, e.RequestedMaxBytes = p.MaxLines, p.MaxBytes
+		}
+	}
 }
 
 // MetricsCollector handles writing metrics events to daily JSONL files.

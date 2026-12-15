@@ -339,6 +339,16 @@ refused or searched: a `run`, each step of a sequence, a `find`. A call record
 command ends, and its call record when the call is answered. Every record
 carries `session`, which names the weir process and so one client connection,
 and `client` and `client_version`, from the client's `initialize`.
+
+Use `log_id` to match a stored run or step to its `log_query` calls. Each run
+has a `job_id` shared by its steps, even if it finishes during the initial
+wait. A run call with `outcome` of `running` handed that job to the caller.
+Match its `job_id` or one from `job_start` to subsequent job calls to see
+the job state at each call and the `requested_timeout` for each wait.
+Log queries record the requested `lines`, `grep`, `context`, `stream` and
+`filters` when supplied. A missing log has outcome `not_found` because
+expiration, eviction and an unknown ID look the same to the store.
+
 `cwd` in a record is the absolute directory the command ran in, which is weir's
 own directory when the call left it out; `cwd_requested` keeps what the call
 sent, if anything. Each record holds the command text and arguments exactly as

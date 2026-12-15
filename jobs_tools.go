@@ -86,7 +86,18 @@ func metadataFor(job *Job) *jobMetadata {
 }
 
 func metadataText(job *Job) *ToolResult {
-	return jobText(metadataFor(job))
+	return jobText(metadataFor(job)).withJob(job)
+}
+
+func (r *ToolResult) withJob(j *Job) *ToolResult {
+	r.jobID, r.logID, r.outcome = j.ID, j.LogID, string(j.State)
+	return r
+}
+
+func missingResult(message string) *ToolResult {
+	r := errorResult(message)
+	r.outcome = "not_found"
+	return r
 }
 
 // boundJobLog keeps the most recent lines and bytes of a captured log. A caller
@@ -182,7 +193,7 @@ func (s *Server) handleJobGet(_ context.Context, params json.RawMessage) *ToolRe
 	}
 	j, err := s.jobs.Get(id)
 	if err != nil {
-		return errorResult("job not found")
+		return missingResult("job not found")
 	}
 	return metadataText(j)
 }
@@ -204,7 +215,7 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 	j, err := s.jobs.Wait(ctx, p.ID, time.Duration(p.Timeout)*time.Second)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errorResult("job not found")
+			return missingResult("job not found")
 		}
 		return errorResult(err.Error())
 	}
@@ -214,7 +225,7 @@ func (s *Server) handleJobWait(ctx context.Context, params json.RawMessage) *Too
 		return jobText(struct {
 			*jobMetadata
 			Output string `json:"output,omitempty"`
-		}{metadataFor(j), s.jobOutput(j)})
+		}{metadataFor(j), s.jobOutput(j)}).withJob(j)
 	}
 	return metadataText(j)
 }
@@ -276,7 +287,7 @@ func (s *Server) handleJobLogs(_ context.Context, params json.RawMessage) *ToolR
 	}
 	j, err := s.jobs.Get(p.ID)
 	if err != nil {
-		return errorResult("job not found")
+		return missingResult("job not found")
 	}
 	if j.LogID != "" && j.Stdout == "" && j.Stderr == "" && s.logs != nil {
 		// A finished job keeps its output in the log store, not in its record.
@@ -301,7 +312,7 @@ func (s *Server) handleJobLogs(_ context.Context, params json.RawMessage) *ToolR
 		response["log_id"] = j.LogID
 		response["full_output"] = fmt.Sprintf("log_query {\"id\":%q}", j.LogID)
 	}
-	return jobText(response)
+	return jobText(response).withJob(j)
 }
 func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *ToolResult {
 	id, err := decodeJobID(params)
@@ -310,7 +321,7 @@ func (s *Server) handleJobCancel(_ context.Context, params json.RawMessage) *Too
 	}
 	j, err := s.jobs.Cancel(id)
 	if err != nil {
-		return errorResult("job not found")
+		return missingResult("job not found")
 	}
 	return metadataText(j)
 }

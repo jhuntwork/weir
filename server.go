@@ -95,8 +95,10 @@ func annotationsFor(name string) *ToolAnnotations {
 
 // ToolResult is what MCP clients expect from tools/call.
 type ToolResult struct {
-	Content []ContentBlock `json:"content"`
-	IsError bool           `json:"isError,omitempty"`
+	// Private metadata from the same snapshot used to render the answer.
+	jobID, logID, outcome string
+	Content               []ContentBlock `json:"content"`
+	IsError               bool           `json:"isError,omitempty"`
 }
 
 const maxSerializedResponseBytes = 256 * 1024
@@ -342,7 +344,11 @@ func (s *Server) handleToolCall(ctx context.Context, enc *json.Encoder, req *req
 	start := time.Now()
 	result := h(ctx, p.Arguments)
 	s.writeResult(enc, req.ID, result)
-	s.metrics.Record(callMetricsEvent(p.Name, result, time.Since(start), ctx.Err() != nil))
+	if s.metrics != nil {
+		event := callMetricsEvent(p.Name, result, time.Since(start), ctx.Err() != nil)
+		event.recordSelectors(p.Arguments)
+		s.metrics.Record(event)
+	}
 }
 
 // callMetricsEvent is the record of one answered tools/call: which tool, how
@@ -350,6 +356,15 @@ func (s *Server) handleToolCall(ctx context.Context, enc *json.Encoder, req *req
 // cost the caller's context. A cancelled call sent no answer.
 func callMetricsEvent(tool string, result *ToolResult, took time.Duration, cancelled bool) MetricsEvent {
 	event := MetricsEvent{Event: "call", Tool: tool, Allowed: true, DurationMs: took.Milliseconds(), Cancelled: cancelled}
+	if result != nil {
+		event.JobID, event.LogID, event.Outcome = result.jobID, result.logID, result.outcome
+		if result.IsError && event.Outcome == "" {
+			event.Outcome = "error"
+		}
+	}
+	if cancelled {
+		event.Outcome = "cancelled"
+	}
 	if result != nil && !cancelled {
 		for _, c := range result.Content {
 			event.ResponseBytes += len(c.Text)
