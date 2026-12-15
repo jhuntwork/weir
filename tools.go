@@ -724,7 +724,71 @@ func (s *Server) handleFind(ctx context.Context, params json.RawMessage) *ToolRe
 		FindTruncated: search.Truncated,
 	})
 
-	return textResult(formatFindResults(search, s.config.Defaults.MaxOutputBytes))
+	return textResult(s.findResponse(args, search))
+}
+
+// findResponse is find's answer. A list that fits the view budget is returned
+// whole. A longer one is stored like a run's output and shown as a bounded
+// view of its start and end, with the log_query call for the rest, so a
+// search that matches thousands of files costs no more than a run.
+func (s *Server) findResponse(args findArgs, search FindSearchResult) string {
+	lines := findLines(search)
+	viewLines, viewBytes := s.config.Defaults.ViewLines, s.config.Defaults.ViewBytes
+	if viewLines <= 0 {
+		viewLines = s.config.Defaults.MaxOutputLines
+	}
+	if viewBytes <= 0 {
+		viewBytes = s.config.Defaults.MaxOutputBytes
+	}
+	full := strings.Join(lines, "\n") + "\n"
+	fits := (viewLines <= 0 || len(lines) <= viewLines) && (viewBytes <= 0 || len(full) <= viewBytes)
+	if s.logs == nil || len(lines) == 0 || fits {
+		return formatFindResults(search, s.config.Defaults.MaxOutputBytes)
+	}
+	rl := newRunLog(s.logs, logProject(args.Path), findCommandText(args))
+	if rl == nil {
+		return formatFindResults(search, s.config.Defaults.MaxOutputBytes)
+	}
+	_, _ = rl.writeStdout([]byte(full))
+	meta, err := rl.finish(0, false, false)
+	if err != nil || meta == nil {
+		return formatFindResults(search, s.config.Defaults.MaxOutputBytes)
+	}
+	info := &RunLogInfo{ID: meta.ID, Lines: meta.Lines, RawBytes: meta.RawBytes, OmittedBytes: meta.OmittedBytes}
+	var b strings.Builder
+	b.WriteString(buildView(full, viewLines, viewBytes, meta.ID).Body)
+	fmt.Fprintf(&b, "\n--- %d matches", len(lines))
+	if search.Truncated {
+		fmt.Fprintf(&b, "; the search stopped there, at its limit of %d results. Narrow it with name, type or maxdepth", len(lines))
+	}
+	fmt.Fprintf(&b, "\n%s\n", info.reference())
+	return b.String()
+}
+
+// findLines is a find result as text, one path a line, with "/" after a
+// directory and "@" after a symlink.
+func findLines(search FindSearchResult) []string {
+	lines := make([]string, 0, len(search.Results))
+	for _, r := range search.Results {
+		switch r.Type {
+		case "dir":
+			lines = append(lines, r.Path+"/")
+		case "symlink":
+			lines = append(lines, r.Path+"@")
+		default:
+			lines = append(lines, r.Path)
+		}
+	}
+	return lines
+}
+
+// findCommandText names a find call in the log store, as its arguments.
+func findCommandText(args findArgs) string {
+	data, err := json.Marshal(args)
+	if err != nil {
+		return "find " + args.Path
+	}
+	return "find " + string(data)
 }
 
 func formatFindResults(search FindSearchResult, maxBytes int) string {
