@@ -2,6 +2,8 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/expand"
@@ -123,6 +125,21 @@ func dynamicKind(word *syntax.Word) string {
 }
 
 // refusedMetricsEvent records a command that was refused before it could run.
+var assignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
+// leadingProgram is the basename of the first program a refused command
+// names, past any NAME=value prefixes, so a refusal's record says which
+// program it was about without the record having to be parsed again.
+func leadingProgram(command string) string {
+	for _, word := range strings.Fields(command) {
+		if assignmentWord.MatchString(word) {
+			continue
+		}
+		return filepath.Base(strings.Trim(word, `'"`))
+	}
+	return ""
+}
+
 func refusedMetricsEvent(args runArgs, ref *Refusal) MetricsEvent {
 	command := args.Command
 	if ref.Logged != "" {
@@ -131,6 +148,7 @@ func refusedMetricsEvent(args runArgs, ref *Refusal) MetricsEvent {
 	return MetricsEvent{
 		Tool:            "run",
 		Command:         command,
+		Executable:      leadingProgram(args.Command),
 		Cwd:             args.Cwd,
 		CwdRequested:    args.CwdRequested,
 		SequenceID:      args.SequenceID,

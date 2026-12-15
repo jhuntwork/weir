@@ -296,6 +296,14 @@ func (s *Server) asyncTool(req *request) (string, bool) {
 func (s *Server) handle(ctx context.Context, enc *json.Encoder, req *request) {
 	switch req.Method {
 	case "initialize":
+		var p struct {
+			ClientInfo struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"clientInfo"`
+		}
+		_ = json.Unmarshal(req.Params, &p)
+		s.metrics.SetClient(p.ClientInfo.Name, p.ClientInfo.Version)
 		s.writeResult(enc, req.ID, initializeResult{
 			ProtocolVersion: negotiateProtocol(req.Params),
 			Capabilities:    map[string]any{"tools": map[string]any{}},
@@ -331,8 +339,24 @@ func (s *Server) handleToolCall(ctx context.Context, enc *json.Encoder, req *req
 		s.writeError(enc, req.ID, -32601, "unknown tool: "+p.Name)
 		return
 	}
+	start := time.Now()
 	result := h(ctx, p.Arguments)
 	s.writeResult(enc, req.ID, result)
+	s.metrics.Record(callMetricsEvent(p.Name, result, time.Since(start), ctx.Err() != nil))
+}
+
+// callMetricsEvent is the record of one answered tools/call: which tool, how
+// long the answer took, and how much text it returned, which is what the call
+// cost the caller's context. A cancelled call sent no answer.
+func callMetricsEvent(tool string, result *ToolResult, took time.Duration, cancelled bool) MetricsEvent {
+	event := MetricsEvent{Event: "call", Tool: tool, Allowed: true, DurationMs: took.Milliseconds(), Cancelled: cancelled}
+	if result != nil && !cancelled {
+		for _, c := range result.Content {
+			event.ResponseBytes += len(c.Text)
+		}
+		event.IsError = result.IsError
+	}
+	return event
 }
 
 func (s *Server) writeResult(enc *json.Encoder, id json.RawMessage, result any) {

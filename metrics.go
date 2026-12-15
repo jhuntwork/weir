@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,8 +14,21 @@ import (
 )
 
 // MetricsEvent is a single recorded tool invocation.
+//
+// There are two kinds. A command record (Event empty) describes one command
+// run, refused or searched: a run, each step of a sequence, a find. A call
+// record (Event "call") is written for every tools/call when weir answers it,
+// and says how large the answer was. A run that is handed over to a job has a
+// command record when its command ends and a call record when the call is
+// answered, so the two are counted apart.
 type MetricsEvent struct {
-	Timestamp         string            `json:"ts"`
+	Timestamp string `json:"ts"`
+	Event     string `json:"event,omitempty"` // "call" for a call record
+	// Session names the weir process, which serves one client connection;
+	// Client and ClientVersion are what that client said in initialize.
+	Session           string            `json:"session,omitempty"`
+	Client            string            `json:"client,omitempty"`
+	ClientVersion     string            `json:"client_version,omitempty"`
 	Tool              string            `json:"tool"`
 	Command           string            `json:"command,omitempty"`
 	Executable        string            `json:"executable,omitempty"`
@@ -40,6 +55,10 @@ type MetricsEvent struct {
 	OutputBytesPost   int               `json:"output_bytes_post,omitempty"`
 	Truncated         bool              `json:"truncated,omitempty"`
 	StderrTruncated   bool              `json:"stderr_truncated,omitempty"`
+	// call record fields
+	ResponseBytes int  `json:"response_bytes,omitempty"` // text weir returned for the call
+	IsError       bool `json:"is_error,omitempty"`       // the answer was an error
+	Cancelled     bool `json:"cancelled,omitempty"`      // the client cancelled the call; no answer was sent
 	// find-specific fields
 	Path          string         `json:"path,omitempty"`
 	FindParams    map[string]any `json:"params,omitempty"`
@@ -54,6 +73,30 @@ type MetricsCollector struct {
 	mu        sync.Mutex
 	file      *os.File
 	fileDate  string // YYYY-MM-DD of the currently open file
+
+	session       string
+	client        string
+	clientVersion string
+}
+
+// SetClient records which client this weir serves, from initialize. Records
+// written after it carry the client's name and version.
+func (mc *MetricsCollector) SetClient(name, version string) {
+	if mc == nil {
+		return
+	}
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	mc.client, mc.clientVersion = name, version
+}
+
+// newSessionID names one weir process in its records.
+func newSessionID() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b[:])
 }
 
 // NewMetricsCollector creates a collector, ensures the directory exists,
@@ -70,6 +113,7 @@ func NewMetricsCollector(dir string, retention time.Duration) (*MetricsCollector
 	mc := &MetricsCollector{
 		dir:       dir,
 		retention: retention,
+		session:   newSessionID(),
 	}
 	mc.tighten(created)
 	mc.gc()
@@ -120,15 +164,16 @@ func (mc *MetricsCollector) Record(event MetricsEvent) {
 	}
 	event.Env = redactEnv(event.Env)
 
+	mc.mu.Lock()
+	defer mc.mu.Unlock()
+	event.Session, event.Client, event.ClientVersion = mc.session, mc.client, mc.clientVersion
+
 	data, err := json.Marshal(event)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[weir] metrics marshal: %v\n", err)
 		return
 	}
 	data = append(data, '\n')
-
-	mc.mu.Lock()
-	defer mc.mu.Unlock()
 
 	today := time.Now().UTC().Format("2006-01-02")
 	if err := mc.ensureFile(today); err != nil {

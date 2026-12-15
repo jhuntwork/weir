@@ -331,6 +331,14 @@ sizes it from free disk space.
 **--metrics-dir**, **--metrics-retention**: where weir records one JSON line per
 command attempt, including denied ones, and how long to keep them. Defaults to
 `$XDG_DATA_HOME/weir/metrics` (or `~/.local/share/weir/metrics`) and 30 days.
+There are two kinds of record. A command record describes one command run,
+refused or searched: a `run`, each step of a sequence, a `find`. A call record
+(`"event":"call"`) is written for every tool call weir answers, with
+`response_bytes`, the size of the text it returned, plus `is_error` and
+`cancelled`. A run handed over to a job has its command record when the
+command ends, and its call record when the call is answered. Every record
+carries `session`, which names the weir process and so one client connection,
+and `client` and `client_version`, from the client's `initialize`.
 `cwd` in a record is the absolute directory the command ran in, which is weir's
 own directory when the call left it out; `cwd_requested` keeps what the call
 sent, if anything. Each record holds the command text and arguments exactly as
