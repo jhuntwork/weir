@@ -78,8 +78,8 @@ func TestEveryToolCallIsRecordedWithItsResponseSize(t *testing.T) {
 		t.Fatalf("want a session id, got %q", session)
 	}
 	for _, r := range records {
-		if r.Session != session || r.Client != "test-client" || r.ClientVersion != "1.2.3" {
-			t.Errorf("every record should name the session and client: %+v", r)
+		if r.ServerVersion != "test" || r.Session != session || r.Client != "test-client" || r.ClientVersion != "1.2.3" {
+			t.Errorf("every record should name the server version, session and client: %+v", r)
 		}
 	}
 	// run is served concurrently, so the calls can be answered in any order.

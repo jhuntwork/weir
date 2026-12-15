@@ -137,6 +137,10 @@ def report_calls(rep, calls):
 def report_metrics(rep, records):
     calls = [r for r in records if r.get("event") == "call"]
     records = [r for r in records if r.get("event") != "call"]
+    rep.section("Weir server versions")
+    for label, rows in (("Commands", records), ("Calls", calls)):
+        versions = Counter(r.get("server_version") or "unknown" for r in rows)
+        rep.add(f"{label}: {top(versions, len(versions))}")
     report_calls(rep, calls)
     runs = [r for r in records if r.get("tool") == "run"]
     days = sorted({r["ts"][:10] for r in records})

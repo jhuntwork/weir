@@ -282,7 +282,8 @@ refused or searched: a `run`, each step of a sequence, a `find`. A call record
 `cancelled`. A run handed over to a job has its command record when the
 command ends, and its call record when the call is answered. Every record
 carries `session`, which names the weir process and so one client connection,
-and `client` and `client_version`, from the client's `initialize`.
+`server_version` from the running Weir server, and `client` and
+`client_version` from the client's `initialize`.
 
 Use `log_id` to match a stored run or step to its `log_query` calls. Each run
 has a `job_id` shared by its steps, even if it finishes during the initial
