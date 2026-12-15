@@ -71,6 +71,35 @@ func TestHandoverFiltersTheSequenceStepRunning(t *testing.T) {
 	}
 }
 
+// The output so far is the running step's own: earlier steps' output, which
+// their own filters shaped and their logs hold, is not shown under the
+// current step's filters.
+func TestHandoverShowsOnlyTheRunningStepsOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		filters []map[string]any
+		want    string
+	}{
+		{"grep", []map[string]any{{"type": "grep", "expr": "keep"}}, "Output so far, filtered:\nkeep step 2\n"},
+		{"head", []map[string]any{{"type": "head", "expr": "1"}}, "Output so far, filtered:\nkeep step 2\n"},
+		{"none", nil, "keep step 2\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := handoverServer(t)
+			text, _ := call(t, s, "run", map[string]any{"cwd": t.TempDir(), "steps": []map[string]any{
+				{"command": `sh -c 'echo keep step 1; echo more step 1'`, "filters": []map[string]any{{"type": "grep", "expr": "nothing"}}},
+				{"command": `sh -c 'echo keep step 2; sleep 2'`, "filters": tc.filters},
+			}})
+			if !strings.Contains(text, "now on step 2") || !strings.Contains(text, tc.want) {
+				t.Fatalf("want %q in:\n%s", tc.want, text)
+			}
+			if strings.Contains(text, "step 1\n") {
+				t.Fatalf("step 1's output should not be shown as step 2's:\n%s", text)
+			}
+		})
+	}
+}
+
 func TestInterimOutputUsesOnlyWholeLines(t *testing.T) {
 	grep := []Filter{{Type: FilterGrep, Arg: "x"}}
 	if out, ok := interimOutput("ax\nbx\npartial x", false, grep, 1<<20); !ok || out != "ax\nbx" {
