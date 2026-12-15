@@ -478,7 +478,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 	rc, meta, err := s.logs.Open(args.ID)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return errorResult(fmt.Sprintf("no log with id %q. It may have expired or been evicted. If the command changed anything, check what state it left before running it again. Use log_list to see what is stored.", args.ID))
+			return missingResult(fmt.Sprintf("no log with id %q. It may have expired or been evicted. If the command changed anything, check what state it left before running it again. Use log_list to see what is stored.", args.ID))
 		}
 		return errorResult("open log: " + err.Error())
 	}

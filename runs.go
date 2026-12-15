@@ -30,7 +30,7 @@ func (s *Server) awaitRun(ctx context.Context, h *runHandle) *ToolResult {
 		<-h.done()
 	case <-expired:
 		if job, adopted := h.adopt(); adopted {
-			return textResult(s.stillRunning(h, job, wait))
+			return textResult(s.stillRunning(h, job, wait)).withJob(job)
 		}
 		<-h.done() // it finished at the boundary: answer normally
 	}
