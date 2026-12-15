@@ -621,7 +621,10 @@ func recordOutputSizes(event *MetricsEvent, result *RunResult, logInfo *RunLogIn
 	case !filtered && !result.Truncated && !result.StderrTruncated:
 		event.OutputLinesPre = event.OutputLinesPost
 		event.OutputBytesPre = event.OutputBytesPost
+	default:
+		return
 	}
+	event.EmptyOutput = event.OutputBytesPre == 0
 }
 
 type findArgs struct {

@@ -139,6 +139,89 @@ def report_calls(rep, calls):
     rep.add(f"Per session: median {counts[len(counts) // 2]} calls, max {counts[-1]}; text returned {dist(per_session)}")
 
 
+def report_costs(rep, runs, calls):
+    """Count each response once, including reads in a later session."""
+    rep.section("Execution costs in the selected window")
+    starts = [c for c in calls if c["tool"] in {"run", "job_start"}]
+    jobs = {c["job_id"]: c for c in starts if c.get("job_id")}
+    steps = collections.defaultdict(list)
+    owners = collections.defaultdict(set)
+    for row in runs + calls:
+        job = row.get("job_id")
+        if not job:
+            continue
+        if row.get("log_id"):
+            owners[row["log_id"]].add(job)
+        if row.get("event") != "call":
+            steps[job].append(row)
+
+    # Log IDs can outlive a session. Never guess between two possible owners.
+    reads = collections.defaultdict(list)
+    unmatched = []
+    for c in calls:
+        if c["tool"] == "log_query":
+            candidates = owners.get(c.get("log_id"), set())
+            job = next(iter(candidates)) if len(candidates) == 1 else None
+        elif c["tool"] in {"job_wait", "job_get", "job_logs", "job_cancel"}:
+            job = c.get("job_id")
+        else:
+            continue
+        if job in jobs:
+            reads[job].append(c)
+        else:
+            unmatched.append(c)
+
+    def size(c):
+        return 0 if c.get("cancelled") else c.get("response_bytes", 0)
+
+    missing = [c for c in starts if not c.get("job_id")]
+    rep.add(f"Starts with job IDs: {len(jobs)} of {len(starts)}. "
+            f"Unlinked starts: {len(missing)} ({sum(map(size, missing)):,} bytes). "
+            f"Unmatched follow-ups: {len(unmatched)} ({sum(map(size, unmatched)):,} bytes).")
+    groups = collections.defaultdict(Counter)
+    for job, start in jobs.items():
+        group = (start.get("client") or "unknown", start.get("server_version") or "unknown")
+        totals = groups[group]
+        commands = steps[job]
+        follow = reads[job]
+        initial = size(start)
+        later = sum(map(size, follow))
+        totals.update(starts=1, initial=initial, later=later, calls=len(follow))
+        logs = {r["log_id"] for r in commands if r.get("log_id")}
+        queried = {c.get("log_id") for c in follow if c["tool"] == "log_query"
+                   and not c.get("is_error") and not c.get("cancelled")}
+        totals.update(logs=len(logs), queried=len(logs & queried))
+        if not commands or any("output_bytes_pre" not in r and not r.get("empty_output")
+                               for r in commands):
+            totals["unknown"] += 1
+            continue
+        if any(r.get("sequence_id") for r in commands):
+            numbers = sorted(r.get("step", 0) for r in commands)
+            if numbers != list(range(1, len(commands) + 1)):
+                totals["unknown"] += 1
+                continue
+        if start.get("outcome") == "running" and not any(
+                not c.get("cancelled") and c.get("outcome") in {"succeeded", "failed", "cancelled"}
+                and c["tool"] in {"job_wait", "job_get", "job_logs"} for c in follow):
+            totals["pending"] += 1
+            continue
+        totals.update(measured=1, raw=sum(r.get("output_bytes_pre", 0) for r in commands),
+                      returned=initial + later)
+
+    for (client, version), t in sorted(groups.items()):
+        rep.add(f"{client}, Weir {version}: {t['starts']} starts, {t['initial']:,} initial bytes, "
+                f"{t['calls']} follow-ups adding {t['later']:,} bytes, "
+                f"{t['initial'] + t['later']:,} bytes total. "
+                f"Stored run logs read: {t['queried']} of {t['logs']}.")
+        rep.add(f"  Missing command data: {t['unknown']}. Handovers without observed completion: "
+                f"{t['pending']}. Comparable executions: {t['measured']}.")
+        if t["measured"]:
+            rep.add(f"  Raw output {t['raw']:,} bytes, responses {t['returned']:,} bytes, "
+                    f"raw minus responses {t['raw'] - t['returned']:+,} bytes.")
+    rep.add("Follow-ups count log queries and job calls linked to starts in this window. "
+            "Response bytes include formatting. Later reads outside the window are unknown.")
+
+
 def report_metrics(rep, records):
     calls = [r for r in records if r.get("event") == "call"]
     records = [r for r in records if r.get("event") != "call"]
@@ -148,6 +231,7 @@ def report_metrics(rep, records):
         rep.add(f"{label}: {top(versions, len(versions))}")
     report_calls(rep, calls)
     runs = [r for r in records if r.get("tool") == "run"]
+    report_costs(rep, runs, calls)
     days = sorted({r["ts"][:10] for r in records})
     rep.section("Weir metrics")
     if not records:

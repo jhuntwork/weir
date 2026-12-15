@@ -78,3 +78,13 @@ func TestMetricsLeaveOutputPreOutWhenItIsUnknown(t *testing.T) {
 		t.Errorf("filtered, no log: pre should be left out: %+v", got[1])
 	}
 }
+
+func TestMeasuredEmptyOutput(t *testing.T) {
+	for _, filtered := range []bool{true, false} {
+		var event MetricsEvent
+		recordOutputSizes(&event, &RunResult{}, nil, filtered)
+		if event.EmptyOutput == filtered {
+			t.Errorf("filtered=%v, measured empty=%v", filtered, event.EmptyOutput)
+		}
+	}
+}

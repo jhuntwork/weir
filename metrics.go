@@ -61,6 +61,7 @@ type MetricsEvent struct {
 	DurationMs        int64             `json:"duration_ms,omitempty"`
 	OutputLinesPre    int               `json:"output_lines_pre,omitempty"`  // what the command printed
 	OutputLinesPost   int               `json:"output_lines_post,omitempty"` // what the response shows
+	EmptyOutput       bool              `json:"empty_output,omitempty"`      // measured zero, distinct from an unknown raw size
 	OutputBytesPre    int               `json:"output_bytes_pre,omitempty"`
 	OutputBytesPost   int               `json:"output_bytes_post,omitempty"`
 	Truncated         bool              `json:"truncated,omitempty"`
