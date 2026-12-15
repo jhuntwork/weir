@@ -121,6 +121,11 @@ def report_calls(rep, calls):
     rep.add(f"{len(calls)} calls in {len(sessions)} sessions. Clients: {top(clients, 5)}")
     rep.add(f"Errors: {top(Counter(c.get('tool') for c in calls if c.get('is_error')))}; "
             f"cancelled: {sum(1 for c in calls if c.get('cancelled'))}")
+    views = [v for c in calls for v in c.get("step_views", [])]
+    if views:
+        rep.add("Sequence steps in returned answers: " + top(Counter(v["view"] for v in views)))
+        rep.add("Reasons for summaries or pointers: " + top(Counter(
+            v["reason"] for v in views if v.get("reason"))))
     rep.add("Response sizes (bytes of text weir returned):")
     by_tool = collections.defaultdict(list)
     for c in calls:

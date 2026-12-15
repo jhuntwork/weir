@@ -13,6 +13,13 @@ import (
 	"time"
 )
 
+// StepView describes one step in the composed sequence answer.
+type StepView struct {
+	Step   int    `json:"step"`
+	View   string `json:"view"`
+	Reason string `json:"reason,omitempty"`
+}
+
 // MetricsEvent is a single recorded tool invocation.
 //
 // There are two kinds. A command record (Event empty) describes one command
@@ -60,6 +67,8 @@ type MetricsEvent struct {
 	JobID             string            `json:"job_id,omitempty"`
 	LogID             string            `json:"log_id,omitempty"`
 	// call record fields
+	StepViews []StepView `json:"step_views,omitempty"`
+
 	Outcome       string `json:"outcome,omitempty"`
 	Lines         string `json:"lines,omitempty"`
 	Grep          string `json:"grep,omitempty"`

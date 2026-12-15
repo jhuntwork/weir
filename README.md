@@ -289,6 +289,11 @@ has a `job_id` shared by its steps, even if it finishes during the initial
 wait. A run call with `outcome` of `running` handed that job to the caller.
 Match its `job_id` or one from `job_start` to subsequent job calls to see
 the job state at each call and the `requested_timeout` for each wait.
+When a run or job_wait returns a composed sequence, its call record includes
+`step_views` with each step number and its presentation (`main`, `inline`,
+`pointer` or `summary`). Earlier steps left out of the inline output carry
+a reason such as `line_limit`, `shared_limit` or `empty`. If the final response
+cap cuts the sequence, Weir omits the list.
 Log queries record the requested `lines`, `grep`, `context`, `stream` and
 `filters` when supplied. A missing log has outcome `not_found` because
 expiration, eviction and an unknown ID look the same to the store.

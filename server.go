@@ -97,6 +97,7 @@ func annotationsFor(name string) *ToolAnnotations {
 type ToolResult struct {
 	// Private metadata from the same snapshot used to render the answer.
 	jobID, logID, outcome string
+	stepViews             []StepView
 	Content               []ContentBlock `json:"content"`
 	IsError               bool           `json:"isError,omitempty"`
 }
@@ -366,6 +367,7 @@ func callMetricsEvent(tool string, result *ToolResult, took time.Duration, cance
 		event.Outcome = "cancelled"
 	}
 	if result != nil && !cancelled {
+		event.StepViews = result.stepViews
 		for _, c := range result.Content {
 			event.ResponseBytes += len(c.Text)
 		}
