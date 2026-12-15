@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -192,6 +194,18 @@ type filterArg struct {
 	Expr string `json:"expr"`
 }
 
+// stdinDigest identifies a run's stdin in its record without keeping it:
+// stdin can be large or hold secrets. Two runs of `python3 -` with the same
+// script have the same digest, and with different scripts different ones, so
+// a rerun can be told from a new program with the same command text.
+func stdinDigest(stdin string) (string, int) {
+	if stdin == "" {
+		return "", 0
+	}
+	sum := sha256.Sum256([]byte(stdin))
+	return hex.EncodeToString(sum[:8]), len(stdin)
+}
+
 func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent {
 	event := MetricsEvent{
 		Tool:              "run",
@@ -209,6 +223,7 @@ func runMetricsEvent(args runArgs, basename string, parts []string) MetricsEvent
 		SequenceID:        args.SequenceID,
 		Step:              args.Step,
 	}
+	event.StdinSHA256, event.StdinBytes = stdinDigest(args.Stdin)
 	if len(parts) > 1 && !strings.HasPrefix(parts[1], "-") {
 		event.Subcommand = parts[1]
 	}

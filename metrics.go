@@ -32,6 +32,8 @@ type MetricsEvent struct {
 	Allowed           bool              `json:"allowed"`
 	Filters           []filterArg       `json:"filters,omitempty"`
 	OkExit            []int             `json:"ok_exit,omitempty"`
+	StdinSHA256       string            `json:"stdin_sha256,omitempty"` // first 16 hex digits; stdin itself is not kept
+	StdinBytes        int               `json:"stdin_bytes,omitempty"`
 	ExitCode          *int              `json:"exit_code,omitempty"`
 	DurationMs        int64             `json:"duration_ms,omitempty"`
 	OutputLinesPre    int               `json:"output_lines_pre,omitempty"`  // what the command printed
