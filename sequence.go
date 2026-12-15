@@ -295,13 +295,15 @@ func composeSequence(outs []runOutcome, n int, stopped, note string) *ToolResult
 	return textResult(text)
 }
 
-// Short output of an earlier step is shown inline: at most maxInlineLines lines
-// and maxInlineBytes bytes for one step, and maxInlineTotal for all of them, so
-// many short steps cannot add up to a large response.
+// An earlier step's output is shown inline when it is at most maxInlineLines
+// lines and maxInlineBytes bytes, and all inline steps share maxInlineTotal, so
+// many steps cannot add up to a large response. A caller who asked for a step
+// usually wants its output: before these limits, agents read the log of two in
+// three steps shown only as a pointer, and those were a median of 29 lines.
 const (
-	maxInlineLines = 10
-	maxInlineBytes = 1024
-	maxInlineTotal = 2048
+	maxInlineLines = 40
+	maxInlineBytes = 4096
+	maxInlineTotal = 4096
 )
 
 // inlineOutput is what a step's response would show, when it is short enough
