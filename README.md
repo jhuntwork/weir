@@ -322,6 +322,11 @@ a Bash baseline from before Weir. The report covers
 - translated habits, sequences, filters and `ok_exit`;
 - truncated views, runs past the soft wait and reruns;
 - response sizes by tool;
+- bytes returned by each client and server version, including subsequent
+  job calls and log reads linked by job and log IDs. Raw output totals
+  include all recorded steps of comparable runs. A measured zero has
+  `empty_output` set. Older missing sizes and jobs without command records
+  contribute only to response totals;
 - what led to each `log_query`;
 - how many `job_wait` calls a job took;
 - how large Bash responses were and which shell habits they used.
