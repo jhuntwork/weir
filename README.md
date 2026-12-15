@@ -1,78 +1,35 @@
 # weir
 
-An MCP tool server that gives an AI agent a better way to run commands than a
-shell. It keeps the direct tools small, stores what commands print so nothing
-has to be rerun, and steers repeatable work toward
-[Swamp](https://swamp-club.com/).
+Weir is an MCP server that lets AI agents run commands directly. By default,
+it saves command output and shows the start and end of long results. The agent
+can use the supplied `log_query` call to read more without rerunning the command.
+Commands still running after 20 seconds become jobs the agent can watch or cancel.
 
-## What weir is for
+When `swamp` is allowed, the `run` tool description encourages agents to put
+recurring operations in [Swamp](https://swamp-club.com/) extensions. For a
+[denied operation](#denied-operation-handoff), Weir can suggest specific
+commands to find a suitable extension.
 
-Agents with a shell repeat the same costly habits:
+## Why shells are denied
 
-- Guessing how much output they need (`| head -20`), then rerunning the command
-  when the guess was wrong.
-- Pulling whole logs into context, or discarding them and running again.
-- Searching the whole machine (`find /`).
-- Leaving long commands running with no way to watch or cancel them, or polling
-  them with `sleep`.
-- Reaching for a raw command for an operation that deserves structured,
-  reusable tooling.
+In `bash -c "make test | tail -50"`, only the last 50 lines of stdout reach
+Weir. Pass `make test | tail -50` directly and Weir translates the pipe into
+a filter, keeping the original output available for later inspection.
 
-A rule in a prompt or an `AGENTS.md` file is followed some of the time. Weir
-moves the rule into the tool.
+## What weir is not
 
-**The goal is a pit of success.** The right way should be so easy that an agent
-falls into it without being told. Weir does that by being more useful than the
-habit:
-
-- One call returns a bounded view that shows the start and the end of the
-  output, where failures usually are.
-- The full output is always stored, and the response gives the exact call to
-  read any part of it. There is nothing to guess and nothing to rerun.
-- Filters run inside the call, so `grep`, `head` and `sort` need no pipe.
-- Long work runs as a job that can be watched and cancelled.
-- Every response says what to do next when something was left out.
-
-When a call still goes off the road, the response says what happened and what to
-call instead. A denial is a redirect, not a wall.
-
-### Why shells are denied
-
-A shell call hides the command from weir. In `bash -c "make test | tail -50"` weir
-sees one opaque string, so it cannot store the output, bound it, or hand the
-command over as a job when it runs long. Every benefit above is lost for that
-call. The pipe also makes the agent guess how much output it needs, and a wrong
-guess means running the command again.
-
-So weir refuses the shell binaries and offers what each shell habit was for as
-options of the call: `cd` is `cwd`, `NAME=value` is `env`, pipes are `filters`,
-`2>&1` is `merge_stderr`, and a here-document is `stdin`. The common forms are
-translated for you. For a loop, a condition or parsing, write a script and pass it
-to an interpreter such as `python3 -` on `stdin`. That keeps the logic and still
-lets weir see, store and bound the command.
-
-The denial shapes habits. It is not a security boundary (see below).
-
-### What weir is not
-
-Weir is not a sandbox or a security boundary, and it does not try to be. It
-catches habits, not adversaries. By default weir runs any command except the
-shells, so it decides nothing about what a project may run. With `--run-allow` it
+**Weir is not a sandbox.** By default it runs any command except shells.
+With `--run-allow` it
 gates the command name and, where configured, the first argument. It does not
 inspect other flags, arguments or environment variables, so an allowed command
 can still do more than its name suggests (`git diff --output=FILE` writes a file,
 `rg --pre CMD` runs a program, and environment variables such as `GIT_CONFIG_*`
-or `RIPGREP_CONFIG_PATH` change what an allowed command loads). The shell denial
-is a habit-shaper too: `python3 -c 'import os; os.system(...)'`, `env sh` and
+or `RIPGREP_CONFIG_PATH` change what an allowed command loads).
+`python3 -c 'import os; os.system(...)'`, `env sh` and
 `xargs sh` still reach a shell. Do not use weir to contain an agent you do not
 trust. If the harness decides when to ask the user, it can read weir's tool
 annotations: `run` and `job_start` are marked destructive and open-world, and the
 read tools (`find`, `log_query`, `job_logs`, and the rest) are marked read-only.
-When weir starts it says on stderr which mode it is in.
-
-Weir only shapes behavior when it is the agent's way to run commands. If the
-harness also hands the agent a shell, the agent will use the shell. Remove or
-deny the shell and give the agent weir.
 
 ## Install
 
@@ -91,9 +48,8 @@ anywhere on your `PATH`.
 
 ## Set up a client
 
-Setting up a client takes two steps: add weir as an MCP server, then take away
-the client's own shell tool. Leave out the second step and the agent keeps using
-the shell (see [What weir is not](#what-weir-is-not)).
+Add Weir as an MCP server and disable the client’s built-in shell so the agent
+uses Weir for commands.
 
 Weir runs a command in the directory the client starts it in unless the call
 gives `cwd`. Pass any [flags](#flags) after `weir` in the commands below.
@@ -169,8 +125,7 @@ weir [--run-allow cmd1,cmd2,...] [--run-deny cmd1,...] [--find-deny /path1,/path
 ```
 
 With no flags, any command runs except `sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`,
-`mksh`, `csh`, `tcsh` and `fish`. A shell is refused with what each shell habit
-becomes (cwd, env, filters, merge_stderr, stdin). A multi-call binary is judged
+`mksh`, `csh`, `tcsh` and `fish`. A multi-call binary is judged
 as the program it is asked to run, so `busybox sh` and `toybox sh` are refused
 too, and `busybox rm` is refused when `rm` is in `--run-deny`.
 
@@ -179,18 +134,16 @@ shells. A denied name stays denied even if it is also in `--run-allow`.
 
 **--run-allow** (optional): comma-separated list of command basenames to
 allow, and nothing else runs. Use it when an operator wants a restricted set.
-Listing a shell here allows it. Commands not in this list are routed to
-Swamp-first guidance.
+Listing a shell here allows it.
 
-Entries can optionally define allowed subcommands using colon-separated syntax.
-A recommended direct surface for Swamp work is:
+To restrict subcommands, append a colon and a semicolon-separated list.
+For Swamp projects, try this allowlist.
 
 ```
 weir --run-allow "swamp,rg,deno:test;fmt;lint;check,git:status;log;diff"
 ```
 
-- `swamp`: the primary typed operation surface. All Swamp subcommands are
-  allowed.
+- `swamp`: allow all Swamp subcommands.
 - `rg`: a general-purpose exploration command.
 - `deno:test;fmt;lint;check`: only these subcommands, so `deno eval` and
   `deno run` are not available directly. `deno test` still executes project
@@ -200,20 +153,17 @@ weir --run-allow "swamp,rg,deno:test;fmt;lint;check,git:status;log;diff"
 
 When subcommands are specified, the first argument to the command is checked
 against the list. Use the canonical form `command subcommand [args...]`; flags
-before the subcommand are unsupported. If it does not match, the request is
-denied with the allowed subcommands and a Swamp-first handoff.
+before the subcommand are unsupported.
 
-`run` and `job_start` do not use a shell, and a language is the better tool for
-what a shell is used for: a loop, a condition, parsing, JSON. Allow an
-interpreter (`python3`, for example) and use it, with the script in `stdin` or
-after `-c`. A command string is parsed the way `sh` reads it, so quotes and
-escapes mean what you expect (`"\d+"` keeps its backslash, `""` is an empty
+### Command syntax
+
+For loops, conditions or parsing, use an allowed interpreter such as
+`python3 -` with the script in `stdin`. Weir parses quotes and escapes
+like `sh` (`"\d+"` keeps its backslash, `""` is an empty
 argument, `'a|b'` is one word).
 
-The habits that map **exactly** onto a weir option are translated and run, and
-the response says what they became (`translated: ran as run {...}`), so the
-structured form is learned from use. Translated, with the output the shell
-would give:
+Weir translates these forms automatically and shows the equivalent call in
+the response.
 
 | Written | Becomes |
 |---|---|
@@ -232,18 +182,13 @@ The exit code of a translated pipeline is the command's own, not the last stage'
 `sort` and `uniq` are not translated: `sort -n` breaks ties by comparing whole
 lines, and plain `sort` follows the locale, so the result would not be the same.
 
-An `&&` chain runs as a sequence, the way a shell runs it: each command in turn,
-stopping at the first that exits non-zero. Each command is an ordinary run, with
-its own stored output, view and metrics record, and keeps its own translations:
-a `cd DIR` in the chain becomes the `cwd` of the commands after it, and a pipe,
-`NAME=value` or here-document belongs to the command it is written on. The whole
-chain is checked before anything runs, so if any part of it would be refused on
-its own, none of it runs. The response gives one line for each step that passed,
+In an `&&` chain, `cd DIR` sets `cwd` for subsequent [steps](#run). Pipes,
+`NAME=value` and here-documents apply only to their own step. Each step has
+its own stored output. The response gives one line for each step that passed,
 then the step that failed, or the last step, in full. When what a step that
 passed would show, after its filters, is at most 40 lines and 4 KiB, it is shown
 in place of a pointer to its log, up to 4 KiB for all such steps. A pointer to a
-filtered step also says how many lines the filters let through. It is reported as the
-equivalent `steps` call (see [run](#run)).
+filtered step also says how many lines the filters let through.
 
 Everything else that needs a shell (`;`, `||`, redirects to files, `$(...)`,
 `$VAR`, a pipe into `awk` or `sort`, compound commands) is **refused before
@@ -265,8 +210,14 @@ since a shell passes it as written too (`--include=*.c`).
 
 ### Denied-operation handoff
 
-For a denied operation such as `git commit`, Weir records the attempted
-operation in its telemetry and directs the agent to:
+When `run` or `job_start` denies a command or subcommand, Weir lists what
+is allowed and suggests alternatives where available, such as `find` for
+`ls` or `job_wait` for `sleep`. Shell binaries get separate guidance on
+[command syntax](#command-syntax).
+
+With the [example allowlist](#usage), a denied `git commit` also prompts
+the agent to take these steps. Weir only suggests commands the allowlist
+permits, so restricting `swamp extension` or `swamp model` narrows the advice.
 
 1. Search model extensions by service, not operation:
    `swamp extension search "git" --content-type models --json`
@@ -276,13 +227,6 @@ operation in its telemetry and directs the agent to:
    types: `swamp model type search "git" --json`
 4. Extend the closest fitting model type. Create a new Swamp model extension
    only when no type covers the operation.
-
-The Swamp steps are shown only when `swamp` is allowed, and only for the swamp
-subcommands that are allowed (`swamp extension` for the search, `swamp model` for
-the type check). Otherwise a denial lists what is allowed here and suggests the
-weir way to do what the command was usually used for: `find` for `ls`, a grep
-filter or `rg` for `grep`, filters for `head`/`tail`/`sort`/`uniq`/`wc`,
-`job_wait` for `sleep`. `job_start` gives the same guidance.
 
 Weir also sends short usage instructions in the MCP `initialize` response, which
 clients can show to the model without any project file. They cover the no-shell
@@ -364,19 +308,16 @@ used, weir starts without telemetry and says so on stderr.
 
 ### Measuring whether it works
 
-Telemetry is one JSON line per call, so whether weir is shaping habits can be
-read off the files. Replace the directory with `--metrics-dir` if you set one.
-
-`scripts/weir-report.py` puts the questions below, and more, in one report:
+Run the report with Python 3.
 
 ```sh
 python3 scripts/weir-report.py [--since 2026-12-01] [--metrics DIR] [--transcripts DIR]
 ```
 
 It reads the metrics, and, by default, Claude Code's session files in
-`~/.claude/projects` (`--transcripts ""` skips them). The transcripts hold what
-the metrics do not: `log_query` and job calls, the size of every response the
-agent read, and Bash calls from before weir, as a baseline. The report covers:
+`~/.claude/projects` (`--transcripts ""` skips them). The transcripts provide
+a Bash baseline from before Weir. The report covers
+
 - refusals, and whether the next call recovered;
 - translated habits, sequences, filters and `ok_exit`;
 - truncated views, runs past the soft wait and reruns;
@@ -385,7 +326,7 @@ agent read, and Bash calls from before weir, as a baseline. The report covers:
 - how many `job_wait` calls a job took;
 - how large Bash responses were and which shell habits they used.
 
-It needs only Python 3.
+For the queries below, substitute your metrics directory if you set `--metrics-dir`.
 
 Shell habits still being refused, by kind. A falling count means agents are
 learning the structured forms:
@@ -498,8 +439,9 @@ background process prints later is not captured.
 
 ### Stored output
 
-With a log store on (the default), every `run` keeps its complete stdout and
-stderr, whatever the response shows. Stderr lines are stored with a `[stderr] `
+With a log store on (the default), every `run` captures stdout and stderr subject to the
+[log size limit](#stored-output-on-disk), whatever the response shows.
+Stderr lines are stored with a `[stderr] `
 prefix, in the order weir read them. A stdout line is never split by a stderr
 line. A command that prints nothing stores nothing.
 
@@ -550,7 +492,7 @@ is still going over to a job instead of leaving the caller blocked, and never
 stops it for taking long. A `run` is registered with the job manager before its process
 starts, so `job_list` shows it from that moment, and the command belongs to the
 manager, not to the request. If it finishes inside the wait, the response is
-exactly what `run` always returned and nothing is written to disk. If not, the
+exactly what `run` always returned and no job file is written. If not, the
 response says `Still running as job ID`, shows the last lines, and gives the
 `job_wait`, `job_logs` and `job_cancel` calls to follow it. The last lines go
 through the call's filters, as the result will: `grep`, `grep_v` and `tail` work
@@ -620,9 +562,9 @@ grace period. A descendant that leaves the process group can outlive the job,
 but it no longer blocks cancellation.
 
 Use `job_get`, `job_logs`, and `job_list` for inspection, `job_cancel` for
-explicit cancellation, and `job_cleanup` for retention cleanup. Lifecycle tools
-return metadata only; captured output is never included in `job_get`,
-`job_wait`, `job_list`, or `job_cancel` responses. `job_list` returns at most 50
+explicit cancellation, and `job_cleanup` for retention cleanup.
+`job_get`, `job_list` and `job_cancel` return metadata only.
+`job_list` returns at most 50
 jobs by default and accepts `limit` (up to 100) and `offset` for pagination.
 
 `job_logs` returns the most recent lines and bytes of the job's output, 32 KiB
@@ -700,18 +642,6 @@ Linux and macOS archives for amd64 and arm64 with SHA-256 checksums and
 generated notes. To rehearse locally on Linux, run
 `bash scripts/release.sh v0.4.0-rc.1` with no existing `dist/` directory.
 This only builds local artifacts.
-
-## Philosophy
-
-Weir's direct surface is intentionally small. If work repeatedly needs a raw
-command, that is evidence the operation should live in structured, reusable
-Swamp tooling instead: typed models and methods with validation, state tracking,
-and versioned output.
-
-A denied command is therefore a routing signal, not an invitation to grow the
-allowlist. Weir keeps `rg` for exploration and `swamp` for durable operations;
-Swamp extensions provide the real capability surface. An ever-growing direct
-allowlist is a sign the architecture is missing that layer.
 
 ## Protocol
 
