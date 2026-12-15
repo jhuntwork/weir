@@ -262,7 +262,8 @@ func TestShortStepOutputIsShownInline(t *testing.T) {
 	text, isErr := call(t, s, "run", map[string]any{"cwd": dir, "steps": []map[string]any{
 		{"command": "printf 'a\\033[31mred\\033[0m\\nb\\n'"},
 		{"command": "sh -c 'echo warn >&2'"},
-		{"command": "seq 1 11"},
+		{"command": "seq 1 41"},
+		{"command": "seq 101 135"},
 		{"command": "echo last"},
 	}})
 	if isErr {
@@ -271,7 +272,9 @@ func TestShortStepOutputIsShownInline(t *testing.T) {
 	for _, want := range []string{
 		"  1. `printf 'a\\033[31mred\\033[0m\\nb\\n'`: exit 0\n     ared\n     b\n",
 		"  2. `sh -c 'echo warn >&2'`: exit 0\n     [stderr] warn\n",
-		"  3. `seq 1 11`: exit 0, 11 lines, log_query", // over the line limit: the pointer
+		"  3. `seq 1 41`: exit 0, 41 lines, log_query", // over the line limit: the pointer
+		"  4. `seq 101 135`: exit 0\n     101\n",       // a file section read with sed -n, say
+		"     135\n\nStep 5",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in:\n%s", want, text)
