@@ -317,8 +317,9 @@ Defaults to 32 MiB. Buffered filters (`sort`, `tail`, `uniq`) fail explicitly if
 they cannot compute a complete result inside this budget. With stored output the
 command is not stopped when this happens; see [Stored output](#stored-output).
 
-**--max-find-results**: maximum `find` matches collected and returned. Defaults
-to 1000; truncated searches say so in their result.
+**--max-find-results**: maximum `find` matches collected. Defaults to 1000;
+truncated searches say so in their result. How many are shown is set by the
+view budget, as for `run`.
 
 **--log-dir**: where stored output lives. Defaults to
 `$XDG_STATE_HOME/weir/logs`, or `~/.local/state/weir/logs`. `off` turns stored
@@ -570,6 +571,11 @@ time, and size. Supports exclude patterns matched against basenames.
 No `-exec`, no `-delete`, no shell evaluation, no permission changes.
 It exists so agents can explore the filesystem without needing a real `find` in
 the allowlist. `path` is required.
+
+A result longer than the view budget is stored like a run's output. The
+response shows its start and end, the number of matches, and the `log_query`
+call for the full list. With `--log-dir off`, the list is returned up to the
+response limit.
 
 ### jobs
 
