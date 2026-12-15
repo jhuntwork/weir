@@ -345,6 +345,26 @@ used, weir starts without telemetry and says so on stderr.
 Telemetry is one JSON line per call, so whether weir is shaping habits can be
 read off the files. Replace the directory with `--metrics-dir` if you set one.
 
+`scripts/weir-report.py` puts the questions below, and more, in one report:
+
+```sh
+python3 scripts/weir-report.py [--since 2026-12-01] [--metrics DIR] [--transcripts DIR]
+```
+
+It reads the metrics, and, by default, Claude Code's session files in
+`~/.claude/projects` (`--transcripts ""` skips them). The transcripts hold what
+the metrics do not: `log_query` and job calls, the size of every response the
+agent read, and Bash calls from before weir, as a baseline. The report covers:
+- refusals, and whether the next call recovered;
+- translated habits, sequences, filters and `ok_exit`;
+- truncated views, runs past the soft wait and reruns;
+- response sizes by tool;
+- what led to each `log_query`;
+- how many `job_wait` calls a job took;
+- how large Bash responses were and which shell habits they used.
+
+It needs only Python 3.
+
 Shell habits still being refused, by kind. A falling count means agents are
 learning the structured forms:
 
