@@ -67,6 +67,8 @@ func (m *JobManager) beginRun(spec runSpec) (*runHandle, context.Context, error)
 
 // sinks feed the live tail that job_logs reads while the run is in progress.
 func (h *runHandle) sinks() execSinks {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
 	return execSinks{Stdout: h.r.stdout, Stderr: h.r.stderr}
 }
 
@@ -93,6 +95,13 @@ func (m *JobManager) setRunStep(h *runHandle, step, steps int, p *preparedRun) {
 	j.Step, j.Steps = step, steps
 	j.Command, j.Argv, j.Cwd, j.Env = p.basename, append([]string(nil), p.parts...), p.args.Cwd, envNames(p.args.Env)
 	h.r.filters = p.filters
+	// Each step's output is its own: the live tail starts empty, so a job's
+	// output so far is the current step's, read through that step's filters.
+	// Earlier steps' output is in their own logs. The step picks up these
+	// buffers through sinks() when it starts.
+	if step > 1 {
+		h.r.stdout, h.r.stderr = newJobLog(m.cfg.Jobs.LogBytes), newJobLog(m.cfg.Jobs.LogBytes)
+	}
 	if h.r.adopted {
 		_ = m.persistLocked(j)
 	}
