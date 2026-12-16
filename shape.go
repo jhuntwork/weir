@@ -55,8 +55,8 @@ func boundStderr(stderr string, maxLines, maxBytes int) string {
 // filteredMarker is the omission marker for filtered output. The omitted line
 // numbers belong to the filtered text, not to the stored log, so it names no
 // range to fetch.
-func filteredMarker(_, _, omitted int) string {
-	return fmt.Sprintf("[... %d lines omitted from the filtered output; narrow the filters, or pass max_lines to see more]\n", omitted)
+func filteredMarker(_, _, omitted int, limits string) string {
+	return fmt.Sprintf("[... %d lines omitted from the filtered output; narrow the filters, or increase %s to see more]\n", omitted, limits)
 }
 
 func encodedLen(s string) int {

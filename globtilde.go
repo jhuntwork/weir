@@ -79,7 +79,27 @@ func unquotedGlobs(node syntax.Node, input string) []globWord {
 		if !ok {
 			return true
 		}
-		for _, w := range call.Args {
+		if len(call.Args) == 0 {
+			return true
+		}
+		cmd := filepath.Base(call.Args[0].Lit())
+		options := true
+		for i, w := range call.Args {
+			if options && i > 0 {
+				if takesGlob(cmd, call.Args[i-1].Lit()) {
+					continue
+				}
+				arg := w.Lit()
+				if opt, _, ok := strings.Cut(arg, "="); ok && strings.HasPrefix(opt, "--") && takesGlob(cmd, opt) {
+					continue
+				}
+				if arg == "--" && cmd != "find" {
+					if cmd == "git" && (call.Args[1].Lit() == "diff" || call.Args[1].Lit() == "ls-files") {
+						break
+					}
+					options = false
+				}
+			}
 			if g, ok := globOf(w, input); ok {
 				out = append(out, g)
 			}
@@ -87,6 +107,21 @@ func unquotedGlobs(node syntax.Node, input string) []globWord {
 		return true
 	})
 	return out
+}
+
+// These options interpret their own patterns even when local files match.
+func takesGlob(cmd, opt string) bool {
+	switch cmd {
+	case "rg":
+		return opt == "-g" || opt == "--glob" || opt == "--iglob"
+	case "find":
+		return opt == "-name" || opt == "-iname" || opt == "-path" || opt == "-ipath"
+	case "grep":
+		return opt == "--include" || opt == "--exclude" || opt == "--exclude-dir"
+	case "fd":
+		return opt == "-g" || opt == "--glob"
+	}
+	return false
 }
 
 func globOf(w *syntax.Word, input string) (globWord, bool) {
@@ -236,6 +271,7 @@ func globRefusalIn(node syntax.Node, input, dir string, base suggestion) *Refusa
 		fmt.Sprintf("Not run: weir has no shell, so it does not expand `%s`. A shell would pass the %d %s it matches; weir would pass the text `%s` itself.",
 			first.g.text, len(first.matches), plural(len(first.matches), "path", "paths"), first.g.text),
 	}
+	lines = append(lines, fmt.Sprintf("If the command should get the pattern itself, quote it: '%s'.", first.g.text))
 	total := 0
 	for _, h := range hits {
 		total += len(h.matches)
@@ -253,7 +289,6 @@ func globRefusalIn(node syntax.Node, input, dir string, base suggestion) *Refusa
 	} else {
 		lines = append(lines, "List them with the find tool, then pass the ones you need.")
 	}
-	lines = append(lines, fmt.Sprintf("If the command should get the pattern itself, quote it: '%s'.", first.g.text))
 	return refusalOf("shell.glob", lines...)
 }
 

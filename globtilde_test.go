@@ -30,7 +30,7 @@ func TestGlobThatMatchesIsRefusedWithTheExpandedCall(t *testing.T) {
 	if !strings.Contains(text, `"command":"ls a.go b.go | wc -l"`) {
 		t.Fatalf("the refusal should give the call with the files, not the hidden one: %q", text)
 	}
-	if !strings.Contains(text, "'*.go'") {
+	if !strings.Contains(text, "'*.go'") || strings.Index(text, "'*.go'") > strings.Index(text, "ls a.go") {
 		t.Fatalf("the refusal should say how to pass the pattern itself: %q", text)
 	}
 }
@@ -105,5 +105,24 @@ func TestPipeRefusalNamesTheOptionNotTheFilter(t *testing.T) {
 	_, ref = planCommand("git log | awk '{print $1}'")
 	if ref == nil || !strings.Contains(ref.Message, "Weir has no filter for `awk`") {
 		t.Fatalf("got %v", ref)
+	}
+}
+
+func TestGlobOptionValues(t *testing.T) {
+	dir := globDir(t)
+	for _, cmd := range []string{
+		"rg pattern src -g *.go -m 3", "/bin/rg --glob *.go x", "rg --iglob *.go x",
+		"find . -name *.go", "find . -iname *.go", "find . -path *.go",
+		"grep --include *.go x", "grep --exclude *.go x", "fd -g *.go",
+		"git diff -- *.go *.txt", "git ls-files -- *.go",
+	} {
+		if ref := globRefusal(cmd, dir, suggestion{}); ref != nil {
+			t.Errorf("%s: %s", cmd, ref.Message)
+		}
+	}
+	for _, cmd := range []string{"rg -g *.go x *.txt", "echo -g *.go", "rg x -- -g *.go", "git diff *.go", "git add -- *.go"} {
+		if ref := globRefusal(cmd, dir, suggestion{}); ref == nil {
+			t.Errorf("expected refusal for %s", cmd)
+		}
 	}
 }

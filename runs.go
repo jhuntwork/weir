@@ -150,7 +150,7 @@ func (s *Server) jobOutput(j *Job) (string, []StepView) {
 			}
 		}
 	}
-	marker := func(first, last, omitted int) string {
+	marker := func(first, last, omitted int, limits string) string {
 		if j.LogID != "" {
 			return fmt.Sprintf("[... %d lines omitted: log_query {\"id\":%q,\"lines\":\"%d-%d\"}]\n", omitted, j.LogID, first, last)
 		}
