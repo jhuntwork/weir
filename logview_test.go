@@ -163,3 +163,17 @@ func TestBuildViewDoesNotListStderrWhenEverythingIsStderr(t *testing.T) {
 		t.Fatalf("an all-stderr log needs no note about omitted stderr: %v", v.Notes)
 	}
 }
+
+func TestFilteredMarkerNamesExceededLimits(t *testing.T) {
+	for _, tc := range []struct {
+		lines, bytes int
+		want         string
+	}{
+		{0, 30, "max_bytes"}, {3, 0, "max_lines"}, {3, 30, "max_lines and max_bytes"}, {100, 30, "max_bytes"}, {3, 10000, "max_lines"},
+	} {
+		body := buildViewMarked(numbered(20), tc.lines, tc.bytes, filteredMarker).Body
+		if !strings.Contains(body, "increase "+tc.want+" to see more") {
+			t.Errorf("limits %d/%d: %s", tc.lines, tc.bytes, body)
+		}
+	}
+}

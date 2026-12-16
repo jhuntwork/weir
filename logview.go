@@ -102,16 +102,16 @@ func (e viewEntry) render(clipAt int) (string, bool) {
 // rest), because failures usually sit at the end, and says exactly how to read
 // the omitted lines.
 func buildView(logText string, maxLines, maxBytes int, id string) view {
-	return buildViewMarked(logText, maxLines, maxBytes, func(first, last, omitted int) string {
+	return buildViewMarked(logText, maxLines, maxBytes, func(first, last, omitted int, limits string) string {
 		return fmt.Sprintf("[... %d lines omitted: log_query {\"id\":%q,\"lines\":\"%d-%d\"}]\n", omitted, id, first, last)
 	})
 }
 
 // buildViewMarked is buildView with the omission marker supplied by the caller,
 // which receives the first and last omitted line numbers and how many lines were
-// omitted. A view of filtered output cannot point at line numbers of the raw
+// omitted, plus the limits exceeded. A view of filtered output cannot point at line numbers of the raw
 // log, so it says something else.
-func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, last, omitted int) string) view {
+func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, last, omitted int, limits string) string) view {
 	var v view
 	logText = strings.TrimSuffix(logText, "\n")
 	if logText == "" {
@@ -134,8 +134,14 @@ func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, 
 		total += len(rendered[i]) + 1
 	}
 
-	fits := (maxLines <= 0 || len(entries) <= maxLines) && (maxBytes <= 0 || total <= maxBytes)
-	if fits {
+	var limits []string
+	if maxLines > 0 && len(entries) > maxLines {
+		limits = append(limits, "max_lines")
+	}
+	if maxBytes > 0 && total > maxBytes {
+		limits = append(limits, "max_bytes")
+	}
+	if len(limits) == 0 {
 		v.Body = strings.Join(rendered, "\n") + "\n"
 		for _, c := range clipped {
 			if c {
@@ -202,7 +208,7 @@ func buildViewMarked(logText string, maxLines, maxBytes int, marker func(first, 
 	}
 	if tailStart > headEnd {
 		first, last := entries[headEnd].first, entries[tailStart-1].last
-		b.WriteString(marker(first, last, last-first+1))
+		b.WriteString(marker(first, last, last-first+1, strings.Join(limits, " and ")))
 		v.Omitted = true
 		if hasStdoutEntry(entries) {
 			v.Notes = omittedStderr(entries[headEnd:tailStart])
