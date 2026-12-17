@@ -33,6 +33,9 @@ func scriptInterpreter(cfg *Config) string {
 // It is empty when no interpreter is allowed, so weir never offers what it would
 // then refuse.
 func (s *Server) scriptHint(ref *Refusal, cwd string) string {
+	if ref.Scripted {
+		return ""
+	}
 	switch ref.ID {
 	case "shell.sequence", "shell.compound", "shell.substitution", "shell.variable", "shell.or", "shell.and", "shell.pipe":
 	default:
@@ -105,6 +108,7 @@ func (s *Server) runDescription() string {
 	if interp != "" {
 		d.WriteString(" For a loop, a condition or parsing, write a script and pass it as stdin to the interpreter.")
 	}
+	d.WriteString("\n\ncommand is split into words with POSIX shell quoting: single quotes keep everything literal; inside double quotes, \\\", \\\\, \\` and \\$ are escapes. A leading ~ becomes the home directory, and nothing else is expanded: `$NAME` and `$(...)` are refused, and so is an unquoted *, ? or [...] that matches files (quote it to pass the pattern itself).")
 	d.WriteString(`
 
 Filters are applied left-to-right on stdout, like a pipeline:

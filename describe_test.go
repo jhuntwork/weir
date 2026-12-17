@@ -48,6 +48,29 @@ func TestRunDescriptionLeadsWithWhatTheAgentGets(t *testing.T) {
 	}
 }
 
+// An agent sees only the description, so it states how command is split.
+func TestRunDescriptionStatesTheQuotingRules(t *testing.T) {
+	desc := runDescriptionOf(t, serverWith(t))
+	for _, want := range []string{"POSIX shell quoting", "single quotes keep everything literal",
+		"\\\", \\\\, \\` and \\$ are escapes", "nothing else is expanded", "`$NAME` and `$(...)` are refused"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("the description should contain %q:\n%s", want, desc)
+		}
+	}
+}
+
+// What the description says about quoting must be what weir does: the same
+// words a POSIX shell would pass. The refusals of `$NAME` and `$(...)` are
+// covered by TestSplitCommandRefusesShellSyntax.
+func TestQuotingIsWhatTheDescriptionSays(t *testing.T) {
+	s := translationServer(t)
+	dir := t.TempDir()
+	command := `printf '%s|' "a\` + "`" + `b" 'c\` + "`" + `d' "x\"y" 'z\\w' "p\\q" "d\$x" 'e f'`
+	if got, want := weirOutput(t, s, dir, command), shellOutput(t, dir, command); got != want {
+		t.Errorf("%s\nweir:  %q\nshell: %q", command, got, want)
+	}
+}
+
 func TestSwampAdviceInTheDescriptionOnlyWhenSwampIsAllowed(t *testing.T) {
 	without := runDescriptionOf(t, serverWith(t))
 	if strings.Contains(strings.ToLower(without), "swamp") {
@@ -112,6 +135,64 @@ func TestRefusalsPointAtTheInterpreterWhenOneIsAllowed(t *testing.T) {
 		text, _ = call(t, plain, "run", map[string]any{"command": command})
 		if strings.Contains(text, "python") {
 			t.Errorf("%q: nothing to offer when no interpreter is allowed: %q", command, text)
+		}
+	}
+}
+
+// Issue #46: `git show ...:script.py | python3 -` cannot be fixed by running
+// the first command alone, because its output never reaches the interpreter.
+// The refusal gives the interpreter call with the script as stdin, once.
+func TestPipeIntoAnInterpreterOffersTheScriptAsStdin(t *testing.T) {
+	s := serverWith(t, "python3", "git")
+	text, isErr := call(t, s, "run", map[string]any{
+		"command": "git show origin/main:scripts/weir-report.py | python3 - --help", "cwd": "/repo"})
+	if !isErr {
+		t.Fatalf("a pipe should be refused: %q", text)
+	}
+	for _, want := range []string{
+		`run {"command":"python3 - --help","cwd":"/repo","stdin":"<the script>"}`,
+		"`python3 - --help` reads its script from stdin",
+		"The script is what `git show origin/main:scripts/weir-report.py` prints",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the refusal should contain %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"Run the first command on its own", "For a loop, a condition"} {
+		if strings.Contains(text, unwanted) {
+			t.Errorf("the refusal should not contain %q:\n%s", unwanted, text)
+		}
+	}
+}
+
+func TestReadsScriptFromStdin(t *testing.T) {
+	for argv, want := range map[string]bool{
+		"python3 -":            true,
+		"python3 - --help":     true,
+		"python3 -u -":         true,
+		"python3":              true,
+		"perl":                 true,
+		"node -":               true,
+		"python3 -c print(1)":  false, // code in an argument; stdin is data
+		"python3 -m json.tool": false,
+		"perl -ne print":       false,
+		"node -e x":            false,
+		"python3 script.py":    false,
+		"awk {print}":          false,
+	} {
+		if got := readsScriptFromStdin(strings.Fields(argv)); got != want {
+			t.Errorf("%s: got %v, want %v", argv, got, want)
+		}
+	}
+}
+
+// Other pipes into a program keep their refusal.
+func TestPipeIntoOtherProgramsIsUnchanged(t *testing.T) {
+	s := serverWith(t, "python3", "seq")
+	for _, command := range []string{"seq 1 3 | python3 -c 'import sys; print(sys.stdin.read())'", "seq 1 3 | awk '{print}'"} {
+		text, _ := call(t, s, "run", map[string]any{"command": command})
+		if !strings.Contains(text, "Run the first command on its own") || strings.Contains(text, "<the script>") {
+			t.Errorf("%s:\n%s", command, text)
 		}
 	}
 }
