@@ -6,10 +6,9 @@ Usage:
 
 Reads:
   weir metrics   $XDG_DATA_HOME/weir/metrics (default ~/.local/share/weir/metrics),
-                 one JSONL file a day, one record per run, find or refusal.
-  transcripts    ~/.claude/projects, Claude Code session files. They hold what the
-                 metrics do not: log_query and job calls, the size of every
-                 response, and the Bash calls from before weir, as a baseline.
+                 one JSONL file a day, command records and, on newer versions, separate tool call records.
+  transcripts    ~/.claude/projects, Claude Code session files. They include original requests,
+                 responses and Bash calls for comparison.
                  Pass --transcripts "" to skip them.
 
 The output is plain text, one section per question. Numbers are signals to look
@@ -24,7 +23,8 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from statistics import median
 
 Counter = collections.Counter
 
@@ -48,7 +48,7 @@ def parse_ts(s):
 
 
 def pct(n, d):
-    return f"{100 * n / d:.0f}%" if d else "-"
+    return f"{100 * n / d:.2f}%" if d else "-"
 
 
 def dist(values):
@@ -57,12 +57,12 @@ def dist(values):
         return "none"
     v = sorted(values)
     n = len(v)
-    return (f"n={n} median={fmt_bytes(v[n // 2])} p90={fmt_bytes(v[int(n * 0.9)])} "
+    return (f"n={n} median={fmt_bytes(int(median(v)))} p90={fmt_bytes(v[(9 * n - 1) // 10])} "
             f"max={fmt_bytes(v[-1])} mean={fmt_bytes(sum(v) // n)}")
 
 
 def fmt_bytes(n):
-    return f"{n} B" if n < 1024 else f"{n / 1024:.1f} KB"
+    return f"{n} B" if n < 1024 else f"{n / 1024:.1f} KiB"
 
 
 def top(counter, k=8):
@@ -86,19 +86,96 @@ class Report:
 
 # --- weir metrics -----------------------------------------------------------
 
-def load_metrics(directory, since):
+def window(rows):
+    times = [r["ts"] for r in rows if r.get("ts")]
+    if not times:
+        return "unknown"
+    return f"{min(times, key=parse_ts)} to {max(times, key=parse_ts)}"
+
+
+def json_rows(path, issues):
+    with open(path, "rb") as f:
+        for line in f:
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                issues["invalid JSON"] += 1
+                continue
+            if not isinstance(row, dict):
+                issues["non-object"] += 1
+                continue
+            yield row
+
+
+def load_metrics(directory, since, issues):
     records = []
     for path in sorted(glob.glob(os.path.join(directory, "*.jsonl"))):
-        day = os.path.basename(path)[:10]
-        if since and day < since:
+        for row in json_rows(path, issues):
+            try:
+                ts = parse_ts(row["ts"])
+                if ts.tzinfo is None or not row.get("tool") or not isinstance(row.get("allowed"), bool):
+                    raise ValueError
+            except (KeyError, AttributeError, TypeError, ValueError):
+                issues["invalid timestamp, tool or allowed flag"] += 1
+                continue
+            row["ts"] = ts.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            if not since or row["ts"][:10] >= since:
+                records.append(row)
+    return sorted(records, key=lambda r: parse_ts(r["ts"]))
+
+
+def successful(r):
+    code = r.get("exit_code")
+    return (r["allowed"] and not r.get("rejection_reason")
+            and (code == 0 or code in r.get("ok_exit", [])))
+
+
+def report_failures(rep, records):
+    rep.section("Refusals and recovery")
+    denied = [r for r in records if not r["allowed"]]
+    errors = [r for r in records if r["allowed"] and r.get("rejection_reason")]
+    for label, rows in [("Denied", denied), ("Allowed with errors", errors)]:
+        rep.add(f"{label} {len(rows)} of {len(records)} ({pct(len(rows), len(records))}). "
+                f"Reasons: {top(Counter(r.get('rejection_reason') or 'unknown' for r in rows))}")
+    exits = [r for r in records if r["allowed"] and not r.get("rejection_reason")
+             and r.get("tool") == "run" and "exit_code" in r]
+    rep.add(f"Unaccepted exit codes on {sum(not successful(r) for r in exits)} of {len(exits)} "
+            "runs with recorded exits and no rejection reason.")
+    following = {}
+    outcomes = Counter()
+    for r in reversed(records):
+        session = r.get("session")
+        nxt = following.get(session)
+        following[session] = r
+        if r["allowed"]:
             continue
-        with open(path, errors="replace") as f:
-            for line in f:
-                try:
-                    records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
-    return records
+        if not session or not r.get("cwd") or not command_name(r):
+            outcomes["missing identity"] += 1
+        elif not nxt:
+            outcomes["no next record"] += 1
+        elif (nxt.get("cwd") == r["cwd"] and command_name(nxt) == command_name(r)
+              and parse_ts(nxt["ts"]) - parse_ts(r["ts"]) < timedelta(minutes=2)
+              and successful(nxt)):
+            outcomes["possible recovery"] += 1
+        else:
+            outcomes["no match"] += 1
+    rep.add("Next command in same session, same directory and program, accepted exit within 2 min: "
+            + top(outcomes))
+
+
+def report_output(rep, runs):
+    # Go omits zero counts. Restrict to explicit pairs to avoid treating legacy
+    # records or missing measurements as zero-byte output.
+    pairs = [r for r in runs if "output_bytes_pre" in r and "output_bytes_post" in r]
+    rep.add(f"Explicit byte pairs on {len(pairs)} of {len(runs)} runs ({window(pairs)}). "
+            "Missing or omitted zero counts excluded.")
+    if pairs:
+        before = sum(r["output_bytes_pre"] for r in pairs)
+        after = sum(r["output_bytes_post"] for r in pairs)
+        smaller = sum(r["output_bytes_pre"] > r["output_bytes_post"] for r in pairs)
+        rep.add(f"Command output {before:,} bytes, initial views {after:,} bytes "
+                f"({pct(before - after, before)} reduction, {smaller} smaller views). "
+                "Excludes response framing and later reads.")
 
 
 def command_name(r):
@@ -116,6 +193,10 @@ def report_calls(rep, calls):
     if not calls:
         rep.add("No call records (weir before session and response_bytes were recorded).")
         return
+    rep.add(window(calls))
+    for client in sorted({c.get("client") or "unknown" for c in calls}):
+        group = [c for c in calls if (c.get("client") or "unknown") == client]
+        rep.add(f"{client} ({window(group)}): {top(Counter(c['tool'] for c in group), 20)}")
     sessions = Counter(c.get("session") for c in calls)
     clients = Counter(f"{c.get('client') or '?'} {c.get('client_version') or ''}".strip() for c in calls)
     rep.add(f"{len(calls)} calls in {len(sessions)} sessions. Clients: {top(clients, 5)}")
@@ -136,7 +217,7 @@ def report_calls(rep, calls):
     rep.add(f"  {'all':12} {dist([s for v in by_tool.values() for s in v])}")
     per_session = [sum(c.get("response_bytes", 0) for c in calls if c.get("session") == s) for s in sessions]
     counts = sorted(sessions.values())
-    rep.add(f"Per session: median {counts[len(counts) // 2]} calls, max {counts[-1]}; text returned {dist(per_session)}")
+    rep.add(f"Per session: median {median(counts):g} calls, max {counts[-1]}; text returned {dist(per_session)}")
 
 
 def report_costs(rep, runs, calls):
@@ -208,16 +289,31 @@ def report_costs(rep, runs, calls):
         totals.update(measured=1, raw=sum(r.get("output_bytes_pre", 0) for r in commands),
                       returned=initial + later)
 
-    for (client, version), t in sorted(groups.items()):
-        rep.add(f"{client}, Weir {version}: {t['starts']} starts, {t['initial']:,} initial bytes, "
+    def add_costs(label, t):
+        rep.add(f"{label}: {t['starts']} starts, {t['initial']:,} initial bytes, "
                 f"{t['calls']} follow-ups adding {t['later']:,} bytes, "
                 f"{t['initial'] + t['later']:,} bytes total. "
-                f"Stored run logs read: {t['queried']} of {t['logs']}.")
+                f"Stored run logs read: {t['queried']} of {t['logs']} ({pct(t['queried'], t['logs'])}).")
         rep.add(f"  Missing command data: {t['unknown']}. Handovers without observed completion: "
                 f"{t['pending']}. Comparable executions: {t['measured']}.")
         if t["measured"]:
-            rep.add(f"  Raw output {t['raw']:,} bytes, responses {t['returned']:,} bytes, "
+            rep.add(f"  Raw output {t['raw']:,} bytes, responses {t['returned']:,} bytes "
+                    f"({pct(t['returned'], t['raw'])} of raw), "
                     f"raw minus responses {t['raw'] - t['returned']:+,} bytes.")
+
+    for (client, version), t in sorted(groups.items()):
+        add_costs(f"{client}, Weir {version}", t)
+    # Totals, so the overall figure is not added up by hand. A client's
+    # subtotal is shown only when it has more than one version.
+    clients = collections.defaultdict(Counter)
+    for (client, _), t in groups.items():
+        clients[client].update(t)
+    if len(groups) > 1:
+        rep.add("Totals:")
+        for client, t in sorted(clients.items()):
+            if sum(c == client for c, _ in groups) > 1:
+                add_costs(f"{client}, all versions", t)
+        add_costs("All clients", sum(groups.values(), Counter()))
     rep.add("Follow-ups count log queries and job calls linked to starts in this window. "
             "Response bytes include formatting. Later reads outside the window are unknown.")
 
@@ -237,47 +333,33 @@ def report_metrics(rep, records):
     if not records:
         rep.add("No records.")
         return
+    rep.add(window(records))
     rep.add(f"{len(records)} records, {days[0]} to {days[-1]}. By day: "
             + ", ".join(f"{d} {n}" for d, n in sorted(Counter(r['ts'][:10] for r in records).items())))
     rep.add(f"Tools: {top(Counter(r.get('tool') for r in records))}")
     rep.add(f"Projects: {top(Counter(r.get('cwd') for r in runs), 10)}")
     rep.add(f"Commands: {top(Counter(command_name(r) for r in runs), 15)}")
 
-    rep.section("Refusals and recovery")
-    refused = [(i, r) for i, r in enumerate(records) if not r.get("allowed") or r.get("rejection_reason")]
-    rep.add(f"{len(refused)} of {len(records)} records ({pct(len(refused), len(records))}). "
-            f"Reasons: {top(Counter(r.get('rejection_reason') for _, r in refused))}")
-    recovered = 0
-    for i, r in refused:
-        nxt = records[i + 1] if i + 1 < len(records) else None
-        ok = (nxt is not None and nxt.get("allowed") and not nxt.get("rejection_reason")
-              and command_name(nxt) == command_name(r)
-              and parse_ts(nxt["ts"]) - parse_ts(r["ts"]) < timedelta(minutes=2))
-        recovered += ok
-        mark = "recovered" if ok else "NOT recovered"
-        rep.add(f"  {r['ts'][:16]} {r.get('rejection_reason')}: {r.get('command', '')[:80]}  [{mark}]")
-    rep.add(f"Recovered by the next call (same command name, within 2 min): {recovered} of {len(refused)}.")
+    report_failures(rep, records)
 
     rep.section("Structured calls")
     seqs = Counter(r["sequence_id"] for r in runs if r.get("sequence_id"))
     rep.add(f"Translated shell habits: {top(Counter(t for r in records for t in r.get('translated', [])))}")
     rep.add(f"Sequences: {len(seqs)}, steps each: "
             + ", ".join(f"{k}:{v}" for k, v in sorted(Counter(seqs.values()).items())))
-    rep.add(f"Filters: {top(Counter(f.get('type') for r in runs for f in r.get('filters', [])))}")
+    rep.add(f"Filters: {top(Counter((f.get('type') or 'unknown') for r in runs for f in r.get('filters', [])))}")
     ok_exit = [r for r in runs if "ok_exit" in r]
     rep.add(f"ok_exit: {len(ok_exit)} runs; lists {top(Counter(json.dumps(r['ok_exit']) for r in ok_exit), 5)}; "
             f"broad lists (3+ codes) on {top(Counter(r.get('executable') for r in ok_exit if len(r['ok_exit']) > 2), 5)}")
 
     rep.section("Output and time")
     rep.add(f"Truncated views: {sum(1 for r in runs if r.get('truncated'))} of {len(runs)} runs")
-    rep.add(f"max_lines 0 (no bound) asked for: {top(Counter(r.get('executable') for r in runs if r.get('requested_max_lines') == 0), 5)}")
+    rep.add(f"max_lines 0 (line limit disabled) asked for: {top(Counter(r.get('executable') for r in runs if r.get('requested_max_lines') == 0), 5)}")
     timed = [r for r in runs if "requested_timeout" in r]
     rep.add(f"timeout set on {len(timed)} runs ({pct(len(timed), len(runs))}); values {top(Counter(r['requested_timeout'] for r in timed), 6)}")
     slow = [r for r in runs if r.get("duration_ms", 0) > SOFT_WAIT_MS]
     rep.add(f"Runs past the soft wait (~20s): {len(slow)}; {top(Counter(r.get('executable') for r in slow), 5)}")
-    pre_post = [r for r in runs if "output_lines_pre" in r]
-    if pre_post and all(r.get("output_lines_pre") == r.get("output_lines_post") for r in pre_post):
-        rep.add("output_lines_pre always equals output_lines_post, so output reduction cannot be measured from metrics.")
+    report_output(rep, runs)
 
     rep.section("Reruns (same command and cwd within 10 min)")
     last, reruns = {}, []
@@ -285,19 +367,24 @@ def report_metrics(rep, records):
     for r in runs:
         # Records with stdin_sha256 can be compared by their stdin. Older records
         # of interpreters cannot: their script was not recorded.
-        if r.get("executable") in STDIN_INTERPRETERS and not r.get("stdin_sha256"):
+        if not successful(r) or not r.get("command"):
+            continue
+        if command_name(r) in STDIN_INTERPRETERS and not r.get("stdin_sha256"):
             skipped += 1
             continue
-        key = (r.get("command"), r.get("cwd"), r.get("stdin_sha256"))
+        key = (r.get("session"), r.get("command"), r.get("cwd"), r.get("stdin_sha256"))
         if key in last and parse_ts(r["ts"]) - parse_ts(last[key]["ts"]) < RERUN_WINDOW:
             reruns.append((r, last[key]))
         last[key] = r
     changed = [r for r, p in reruns
-               if r.get("filters") != p.get("filters") or r.get("requested_max_lines") != p.get("requested_max_lines")]
-    rep.add(f"{len(reruns)} reruns, matching stdin by its digest; {skipped} interpreter runs from before "
-            f"stdin_sha256 was recorded left out. "
-            f"After a truncated view: {sum(1 for _, p in reruns if p.get('truncated'))}. "
-            f"With different filters or max_lines (a guess at the output size): {len(changed)}.")
+               if any(r.get(k) != p.get(k) for k in ("filters", "requested_max_lines", "requested_max_bytes"))]
+    rep.add(f"{len(reruns)} successful repeats, {sum(not r.get('session') for r, _ in reruns)} "
+            f"without session IDs. Excluded {skipped} interpreter runs without stdin digests.")
+    rep.add(f"After truncation: {sum(bool(p.get('truncated')) for _, p in reruns)}. "
+            f"Changed filters or bounds: {len(changed)}.")
+    reads = [r for r, _ in reruns if command_name(r) in {"cat", "rg", "grep", "head", "tail", "ls", "wc"}]
+    rep.add(f"Repeated inspection commands (cat, rg, grep, head, tail, ls, wc): {len(reads)} ({top(Counter(command_name(r) for r in reads))}). "
+            "Files may have changed between reads.")
     rep.add(f"Most repeated: {top(Counter(r.get('command', '')[:60] for r, _ in reruns), 6)}")
     rep.add("Build and test loops after edits are expected here; a rerun of a read-only command is the habit to watch.")
 
@@ -310,7 +397,7 @@ def text_of(content):
     return content or ""
 
 
-def load_transcripts(directory, since):
+def load_transcripts(directory, since, issues):
     """Tool calls, in order per session file, each with its result.
 
     A resumed or continued session can repeat earlier messages in a new file,
@@ -318,37 +405,121 @@ def load_transcripts(directory, since):
     once by id and results are matched by id across all files."""
     calls = []
     by_id = {}
+    undated, dated = set(), set()
     results = {}
     for path in sorted(glob.glob(os.path.join(directory, "**", "*.jsonl"), recursive=True)):
-        with open(path, errors="replace") as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
+        for e in json_rows(path, issues):
+            msg = e.get("message")
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if not isinstance(content, list):
+                continue
+            ts = e.get("timestamp", "")
+            for c in content:
+                if not isinstance(c, dict):
                     continue
-                msg = e.get("message")
-                content = msg.get("content") if isinstance(msg, dict) else None
-                if not isinstance(content, list):
-                    continue
-                ts = e.get("timestamp", "")
-                for c in content:
-                    if not isinstance(c, dict):
+                if c.get("type") == "tool_use":
+                    if c.get("name") != "Bash" and not str(c.get("name")).startswith("mcp__weir__"):
                         continue
-                    if c.get("type") == "tool_use":
-                        if (since and ts[:10] < since) or c.get("id") in by_id:
-                            continue
-                        call = {"file": path, "ts": ts, "name": c.get("name", ""),
-                                "input": c.get("input") or {}, "result": None, "error": False}
-                        by_id[c.get("id")] = call
-                        calls.append(call)
-                    elif c.get("type") == "tool_result":
-                        results.setdefault(c.get("tool_use_id"), c)
+                    if not isinstance(c.get("id"), str) or not isinstance(c.get("input"), dict):
+                        issues["invalid tool call"] += 1
+                        continue
+                    try:
+                        if parse_ts(ts).tzinfo is None:
+                            raise ValueError
+                    except (AttributeError, TypeError, ValueError):
+                        undated.add(c["id"])
+                        continue
+                    dated.add(c["id"])
+                    if (since and ts[:10] < since) or c.get("id") in by_id:
+                        continue
+                    call = {"file": path, "ts": ts, "name": c.get("name", ""),
+                            "input": c.get("input") or {}, "result": None, "error": False}
+                    by_id[c.get("id")] = call
+                    calls.append(call)
+                elif c.get("type") == "tool_result":
+                    results.setdefault(c.get("tool_use_id"), c)
+    if undated - dated:
+        issues["unique calls without valid timestamps"] += len(undated - dated)
     for id_, call in by_id.items():
         r = results.get(id_)
         if r is not None:
             call["result"] = text_of(r.get("content"))
             call["error"] = bool(r.get("is_error"))
     return calls
+
+
+# Tools whose subcommands do different work, so `git diff` and `git status` are
+# compared separately.
+SUBCOMMAND_TOOLS = {"git", "go", "gh", "cargo", "npm", "swamp"}
+BY_COMMAND_MINIMUM = 10
+
+
+def program_of(command):
+    """The program a command line runs, after any leading `cd DIR &&` and
+    `NAME=value` words, with its subcommand for SUBCOMMAND_TOOLS."""
+    text = command or ""
+    while m := re.match(r"\s*cd\s+(\"[^\"]*\"|'[^']*'|\S+)\s*(&&|;)", text):
+        text = text[m.end():]
+    words = text.split()
+    while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words.pop(0)
+    if not words:
+        return None
+    name = os.path.basename(words[0])
+    if name not in SUBCOMMAND_TOOLS:
+        return name
+    rest = iter(words[1:])
+    for w in rest:
+        if w in ("-C", "-c"):  # git -C DIR, git -c KEY=VALUE
+            next(rest, None)
+        elif not w.startswith("-"):
+            return f"{name} {w}"
+    return name
+
+
+def report_by_command(rep, bash, runs):
+    """Bash and weir response sizes for the same commands (issue #49): a drop
+    within one command cannot come from a different mix of work."""
+    rep.section("Transcripts: Bash and weir run, by command")
+
+    def sizes(calls):
+        out = collections.defaultdict(list)
+        for c in calls:
+            name = program_of(c["input"].get("command"))  # a steps-only run has none
+            if name and c["result"] is not None:
+                out[name].append(len(c["result"].encode()))
+        return out
+
+    b, w = sizes(bash), sizes(runs)
+    shared = sorted((n for n in b.keys() & w.keys()
+                     if len(b[n]) >= BY_COMMAND_MINIMUM and len(w[n]) >= BY_COMMAND_MINIMUM),
+                    key=lambda n: (-(len(b[n]) + len(w[n])), n))
+    rep.add(f"Single commands (not steps) with at least {BY_COMMAND_MINIMUM} calls on each side. "
+            "Sizes are UTF-8 bytes of transcript results, each tool's framing included.")
+    if not shared:
+        rep.add("No command has enough calls on both sides.")
+        return
+
+    def short(v):
+        return (f"n={len(v):<4} median={fmt_bytes(int(median(v))):>8} "
+                f"mean={fmt_bytes(sum(v) // len(v)):>8}")
+
+    width = max(len(n) for n in shared)
+    for n in shared[:20]:
+        rep.add(f"  {n:{width}}  Bash {short(b[n])}  weir {short(w[n])}")
+    if len(shared) > 20:
+        rep.add(f"  ... and {len(shared) - 20} more")
+    in_b, in_w = sum(len(b[n]) for n in shared), sum(len(w[n]) for n in shared)
+    rep.add(f"{len(shared)} commands, covering {in_b} of {sum(map(len, b.values()))} Bash calls "
+            f"and {in_w} of {sum(map(len, w.values()))} weir runs. "
+            f"Median smaller with weir for {sum(median(w[n]) < median(b[n]) for n in shared)} of them.")
+    # Weight each command's Bash mean by how often weir ran it, so both means
+    # describe the same mix of commands.
+    weir_mean = sum(sum(w[n]) for n in shared) / in_w
+    bash_mean = sum(len(w[n]) / in_w * sum(b[n]) / len(b[n]) for n in shared)
+    rep.add(f"Over these commands, weir mean {fmt_bytes(int(weir_mean))} against a Bash mean of "
+            f"{fmt_bytes(int(bash_mean))} weighted to weir's command mix "
+            f"(weir returns {pct(weir_mean, bash_mean)} of it).")
 
 
 def report_transcripts(rep, calls):
@@ -361,19 +532,20 @@ def report_transcripts(rep, calls):
     if not weir:
         rep.add("No weir calls found.")
     else:
+        rep.add(window(weir))
         sessions = {c["file"] for c in weir}
         rep.add(f"{len(weir)} calls in {len(sessions)} session files: {top(Counter(c['tool'] for c in weir), 12)}")
         rep.add(f"Errors: {top(Counter(c['tool'] for c in weir if c['error']))}")
-        rep.add("Response sizes (bytes of text the agent read):")
+        rep.add("Response sizes (UTF-8 bytes in transcript results):")
         by_tool = collections.defaultdict(list)
         for c in weir:
             if c["result"] is not None:
-                by_tool[c["tool"]].append(len(c["result"]))
+                by_tool[c["tool"]].append(len(c["result"].encode()))
         for tool, sizes in sorted(by_tool.items(), key=lambda kv: -len(kv[1])):
             rep.add(f"  {tool:12} {dist(sizes)}")
         rep.add(f"  {'all':12} {dist([s for v in by_tool.values() for s in v])}")
 
-        rep.section("Transcripts: what led to log_query")
+        rep.section("Transcripts: previous non-query Weir response before log_query")
         why = Counter()
         prev = {}
         for c in weir:
@@ -407,35 +579,63 @@ def report_transcripts(rep, calls):
         rep.add(f"job_wait timeouts: {top(Counter(str(c['input'].get('timeout')) for c in weir if c['tool'] == 'job_wait'), 6)}")
 
     rep.section("Transcripts: Bash, for comparison")
-    if not bash:
-        rep.add("No Bash calls in this period.")
-        return
-    days = sorted({c["ts"][:10] for c in bash if c["ts"]})
-    rep.add(f"{len(bash)} Bash calls, {days[0] if days else '?'} to {days[-1] if days else '?'}")
-    rep.add(f"Response sizes: {dist([len(c['result']) for c in bash if c['result'] is not None])}")
-    habits = Counter()
-    for c in bash:
-        cmd = c["input"].get("command", "")
-        for name, pattern in BASH_HABITS:
-            if re.search(pattern, cmd):
-                habits[name] += 1
-    rep.add("Habits weir replaces: " + ", ".join(f"{n} {pct(habits[n], len(bash))}" for n, _ in BASH_HABITS))
+    rep.add(f"{len(bash)} Bash calls ({window(bash)})")
+    rep.add(f"Response sizes: {dist([len(c['result'].encode()) for c in bash if c['result'] is not None])}")
+    if weir:
+        rep.add(f"Weir calls: {window(weir)}. The periods and the work differ, so the totals are "
+                "not like for like; the next section compares the same commands.")
+    report_by_command(rep, bash, [c for c in weir if c["tool"] == "run"])
+    rep.section("Claude request habits")
+    rep.add("Pattern matches in original requests before translation. Workloads and dates differ.")
+    runs = [c for c in weir if c["tool"] == "run"]
+    shared = {c["file"] for c in bash} & {c["file"] for c in runs}
+    groups = [("Bash", bash), ("Weir run", runs)]
+    if shared:
+        rep.add(f"{len(shared)} transcript files contain both tools. Subsets below overlap the totals.")
+        groups += [(label + " in shared files", [c for c in group if c["file"] in shared])
+                   for label, group in groups]
+    for label, group in groups:
+        if not group:
+            continue
+        inputs = [c["input"] for c in group if c["input"].get("command") or c["input"].get("steps")]
+        if len(inputs) != len(group):
+            rep.add(f"{label}: excluded {len(group) - len(inputs)} requests without commands.")
+        if not inputs:
+            continue
+        commands = [[step.get("command") or "" for step in arg.get("steps") or [arg]]
+                    for arg in inputs]
+        rep.add(f"{label} ({len(inputs)} requests, {window(group)}): " + ", ".join(
+            f"{name} {pct(sum(any(re.search(pattern, cmd) for cmd in cmds) for cmds in commands), len(inputs))}"
+            for name, pattern in BASH_HABITS))
+        if label == "Weir run":
+            for field in ("steps", "filters", "cwd", "merge_stderr"):
+                count = sum(bool(arg.get(field) or any(step.get(field) for step in (arg.get("steps") or [])))
+                            for arg in inputs)
+                rep.add(f"  Explicit {field}: {count} ({pct(count, len(inputs))})")
 
 
 def main():
     data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--since", help="only data from this day on (YYYY-MM-DD)")
+    ap.add_argument("--since", type=lambda d: datetime.strptime(d, "%Y-%m-%d").date().isoformat(),
+                    help="only data from this day on (YYYY-MM-DD)")
     ap.add_argument("--metrics", default=os.path.join(data_home, "weir", "metrics"))
     ap.add_argument("--transcripts", default=os.path.expanduser("~/.claude/projects"),
                     help='Claude Code projects directory; "" to skip')
     args = ap.parse_args()
 
+    for directory in (args.metrics, args.transcripts):
+        if directory and not os.path.isdir(directory):
+            print(f"Warning: missing directory {directory}", file=sys.stderr)
     rep = Report()
     rep.add("# weir usage report" + (f" since {args.since}" if args.since else ""))
-    report_metrics(rep, load_metrics(args.metrics, args.since))
+    issues = Counter()
+    report_metrics(rep, load_metrics(args.metrics, args.since, issues))
+    rep.add("Skipped metric rows: " + top(issues))
     if args.transcripts:
-        report_transcripts(rep, load_transcripts(args.transcripts, args.since))
+        issues.clear()
+        report_transcripts(rep, load_transcripts(args.transcripts, args.since, issues))
+        rep.add("Skipped transcript rows: " + top(issues))
     sys.stdout.write(rep.text())
 
 
