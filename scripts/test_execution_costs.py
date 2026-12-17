@@ -45,6 +45,27 @@ class ExecutionCosts(unittest.TestCase):
         self.assertIn("Missing command data: 1", result)
         self.assertIn("raw minus responses -20 bytes", result)
 
+    def test_totals(self):
+        # Issue #48: the overall figure is printed, not added up by hand.
+        commands, calls = [], []
+        for job, client, version, raw, returned in [
+                ("a", "claude-code", "0.5.0", 1000, 200), ("b", "claude-code", "0.5.1", 1000, 300),
+                ("c", "codex", "0.5.1", 2000, 500)]:
+            commands.append(dict(job_id=job, log_id=job, output_bytes_pre=raw))
+            calls.append(dict(tool="run", job_id=job, response_bytes=returned,
+                              client=client, server_version=version))
+        calls.append(dict(tool="log_query", log_id="a", response_bytes=0))
+        result = render(commands, calls)
+        self.assertIn("responses 200 bytes (20.00% of raw)", result)
+        self.assertIn("claude-code, all versions: 2 starts", result)
+        self.assertNotIn("codex, all versions", result)  # one version: its line is the subtotal
+        total = result[result.index("All clients"):]
+        self.assertIn("Stored run logs read: 1 of 3 (33.33%)", total)
+        self.assertIn("Comparable executions: 3", total)
+        self.assertIn("Raw output 4,000 bytes, responses 1,000 bytes (25.00% of raw)", total)
+        # One group needs no totals.
+        self.assertNotIn("Totals:", render(commands[:1], calls[:1]))
+
     def test_job_and_ambiguous_log(self):
         calls = [
             dict(tool="job_start", job_id="a", response_bytes=5),
