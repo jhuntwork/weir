@@ -60,6 +60,8 @@ type suggestion struct {
 	// MergeStderr is shown after the other options, so a call reads naturally.
 	MergeStderr bool  `json:"merge_stderr,omitempty"`
 	OkExit      []int `json:"ok_exit,omitempty"`
+	// Stdin is last, so a placeholder for a script ends the call.
+	Stdin string `json:"stdin,omitempty"`
 }
 
 func callText(tool string, s suggestion) string {
@@ -300,6 +302,9 @@ func (r refuser) pipe(b *syntax.BinaryCmd) *Refusal {
 		return refusalOf("shell.pipe", append(lines, notes...)...)
 	}
 	stages := append(flattenPipe(b.X), flattenPipe(b.Y)...)
+	if ref := r.pipeIntoInterpreter(head, stages); ref != nil {
+		return ref
+	}
 	lines := []string{head, unmappedStage(unmapped)}
 	if _, plain := r.commandWords(stages[0], true); plain {
 		lines = append(lines,
@@ -307,6 +312,57 @@ func (r refuser) pipe(b *syntax.BinaryCmd) *Refusal {
 			r.call("run", suggestion{Command: r.src(stages[0].Cmd)}))
 	}
 	return refusalOf("shell.pipe", lines...)
+}
+
+// pipeIntoInterpreter refuses `producer | python3 -`, where the interpreter
+// reads its script from the pipe. Running the producer on its own would not
+// get the script to the interpreter, so the refusal gives the interpreter call
+// with the script as stdin. It returns nil for any other pipe.
+func (r refuser) pipeIntoInterpreter(head string, stages []*syntax.Stmt) *Refusal {
+	if len(stages) != 2 {
+		return nil
+	}
+	argv, plain := r.staticArgv(stages[1])
+	if !plain || !readsScriptFromStdin(argv) {
+		return nil
+	}
+	interp := r.src(stages[1])
+	lines := []string{head,
+		fmt.Sprintf("`%s` reads its script from stdin, and weir cannot send one command's output to another. Give the script as stdin instead:", interp),
+		r.call("run", suggestion{Command: interp, Stdin: "<the script>"}),
+	}
+	if _, plain := r.commandWords(stages[0], true); plain {
+		lines = append(lines, fmt.Sprintf("The script is what `%s` prints: run that first if you need to read it, then pass its text as stdin.", r.src(stages[0].Cmd)))
+	}
+	ref := refusalOf("shell.pipe", lines...)
+	ref.Scripted = true
+	return ref
+}
+
+// readsScriptFromStdin reports whether an interpreter command takes its script
+// from stdin: no script file and no inline code (-c, -e, -m), or `-` in place
+// of the script file.
+func readsScriptFromStdin(argv []string) bool {
+	known := false
+	for _, in := range scriptInterpreters {
+		known = known || argv[0] == in.name
+	}
+	if !known {
+		return false
+	}
+	for _, a := range argv[1:] {
+		switch {
+		case a == "-":
+			return true
+		case a == "-c", a == "-m", a == "-e", a == "-E", a == "-p", a == "--eval", a == "--print":
+			return false // the code comes from an argument; stdin is data
+		case strings.HasPrefix(a, "-"):
+			continue
+		default:
+			return false // a script file
+		}
+	}
+	return true
 }
 
 func flattenAnd(st *syntax.Stmt) []*syntax.Stmt {

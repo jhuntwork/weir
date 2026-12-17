@@ -19,6 +19,9 @@ type Refusal struct {
 	// means the original text is. It differs when the command carries inline
 	// `NAME=value` assignments, whose values are often credentials.
 	Logged string
+	// Scripted means the message already gives a script call, so the general
+	// advice to write a script is not added to it.
+	Scripted bool
 }
 
 func (r *Refusal) Error() string { return r.Message }
