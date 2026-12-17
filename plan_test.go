@@ -106,6 +106,22 @@ func TestTranslatedCommandsGiveWhatTheShellGives(t *testing.T) {
 		})
 	}
 
+	// into jq, with and without -r: a multi-line string field reads as lines
+	// only with -r.
+	if _, err := exec.LookPath("jq"); err == nil {
+		for _, command := range []string{
+			`printf '%s' '{"a":"x\ny","b":[1,"two"]}' | jq .a`,
+			`printf '%s' '{"a":"x\ny","b":[1,"two"]}' | jq -r .a`,
+			`printf '%s' '{"a":"x\ny","b":[1,"two"]}' | jq -r '.b[]' | tail -n 1`,
+		} {
+			t.Run(command, func(t *testing.T) {
+				if want, got := shellOutput(t, dir, command), weirOutput(t, s, dir, command); got != want {
+					t.Fatalf("weir and the shell disagree\n weir: %q\nshell: %q", got, want)
+				}
+			})
+		}
+	}
+
 	// cd: relative and absolute, alone and with a pipeline.
 	for _, command := range []string{
 		"cd " + dir + " && ls",
@@ -204,6 +220,8 @@ func TestPlanDescribesWhatWasTranslated(t *testing.T) {
 		{"cat <<< hi", Plan{Argv: []string{"cat"}, Stdin: "hi\n"}},
 		{"cat <<'EOF'\na\nb\nEOF", Plan{Argv: []string{"cat"}, Stdin: "a\nb\n"}},
 		{"git --no-pager log", Plan{Argv: []string{"git", "log"}}},
+		{"gh pr view --json body | jq .body", Plan{Argv: []string{"gh", "pr", "view", "--json", "body"}, Filters: []filterArg{{Type: "jq", Expr: ".body"}}}},
+		{"gh pr view --json body | jq -r '.body'", Plan{Argv: []string{"gh", "pr", "view", "--json", "body"}, Filters: []filterArg{{Type: "jq_raw", Expr: ".body"}}}},
 	}
 	for _, c := range cases {
 		t.Run(c.in, func(t *testing.T) {

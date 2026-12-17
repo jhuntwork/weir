@@ -25,6 +25,8 @@ const (
 	FilterSort
 	FilterUniq
 	FilterWC
+	// FilterJQRaw is jq -r: strings print as their text, not as JSON.
+	FilterJQRaw
 )
 
 // Filter is a single filter stage in the pipeline.

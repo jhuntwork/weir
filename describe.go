@@ -68,7 +68,7 @@ func (s *Server) instructions() string {
 	if wait := s.config.Defaults.SoftWait; wait > 0 {
 		lines = append(lines, fmt.Sprintf("- A command still going after about %g seconds is not killed: it carries on as a job, and the response gives the calls to follow it (job_wait, job_logs, job_cancel).", wait.Seconds()))
 	}
-	shell := "- There is no shell. `a && b` (run as steps that stop at the first failure), `cd x &&`, `NAME=v cmd`, `2>&1`, `| head/tail/grep/wc -l` and `<<EOF` are translated for you. For anything else use filters, cwd and env"
+	shell := "- There is no shell. `a && b` (run as steps that stop at the first failure), `cd x &&`, `NAME=v cmd`, `2>&1`, `| head/tail/grep/wc -l/jq` and `<<EOF` are translated for you. For anything else use filters, cwd and env"
 	if interp := scriptInterpreter(s.config); interp != "" {
 		shell += fmt.Sprintf(", or a script: run {\"command\":%q,\"stdin\":\"...\"}.", interp)
 	} else {
@@ -104,7 +104,7 @@ func (s *Server) runDescription() string {
 		fmt.Fprintf(&d, "  run {\"command\":%q,\"stdin\":\"<a script>\"}\n", interp)
 	}
 
-	d.WriteString("\nThere is no shell. `cd DIR &&`, `NAME=value cmd`, `git -C DIR`, `2>&1`, here-documents and pipes into head, tail, wc -l or grep are translated for you, and the response says what they became. Anything else that needs a shell is refused, with the call that works.")
+	d.WriteString("\nThere is no shell. `cd DIR &&`, `NAME=value cmd`, `git -C DIR`, `2>&1`, here-documents and pipes into head, tail, wc -l, grep or jq are translated for you, and the response says what they became. Anything else that needs a shell is refused, with the call that works.")
 	if interp != "" {
 		d.WriteString(" For a loop, a condition or parsing, write a script and pass it as stdin to the interpreter.")
 	}
@@ -115,6 +115,7 @@ Filters are applied left-to-right on stdout, like a pipeline:
   grep   — keep lines matching a regex pattern
   grep_v — exclude lines matching a regex pattern
   jq     — parse output as JSON and apply a jq expression
+  jq_raw — the same, printing strings as plain text (jq -r), so multi-line fields read as lines
   head   — keep the first n lines
   tail   — keep the last n lines
   sort   — sort lines (expr: "" for lexicographic, "reverse", "numeric", or "numeric,reverse")

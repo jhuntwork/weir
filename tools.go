@@ -50,12 +50,12 @@ func (s *Server) registerTools() {
 						"properties": map[string]any{
 							"type": map[string]any{
 								"type":        "string",
-								"enum":        []string{"grep", "grep_v", "jq", "head", "tail", "sort", "uniq", "wc"},
+								"enum":        []string{"grep", "grep_v", "jq", "jq_raw", "head", "tail", "sort", "uniq", "wc"},
 								"description": "Filter type.",
 							},
 							"expr": map[string]any{
 								"type":        "string",
-								"description": "Pattern (grep), expression (jq), or line count as string (head/tail).",
+								"description": "Pattern (grep), expression (jq, jq_raw), or line count as string (head/tail).",
 							},
 						},
 						"required": []string{"type", "expr"},
@@ -850,6 +850,8 @@ func parseFilterType(s string) (FilterType, error) {
 		return FilterGrepV, nil
 	case "jq":
 		return FilterJQ, nil
+	case "jq_raw":
+		return FilterJQRaw, nil
 	case "head":
 		return FilterHead, nil
 	case "tail":
@@ -861,7 +863,7 @@ func parseFilterType(s string) (FilterType, error) {
 	case "wc":
 		return FilterWC, nil
 	default:
-		return 0, fmt.Errorf("unknown filter type %q (allowed: grep, grep_v, jq, head, tail, sort, uniq, wc)", s)
+		return 0, fmt.Errorf("unknown filter type %q (allowed: grep, grep_v, jq, jq_raw, head, tail, sort, uniq, wc)", s)
 	}
 }
 

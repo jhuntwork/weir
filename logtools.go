@@ -236,7 +236,7 @@ Select with any combination of:
   context — lines of context around each grep match (0-50, default 0)
   stream  — "stdout" or "stderr" instead of both, so a jq or grep filter sees one stream.
             Line numbers stay those of the whole log.
-  filters — the same output filters as run (grep, grep_v, head, tail, sort, uniq, wc, jq),
+  filters — the same output filters as run (grep, grep_v, head, tail, sort, uniq, wc, jq, jq_raw),
             applied after the selection above
   max_lines, max_bytes — response limits, as in run
 
@@ -276,7 +276,7 @@ func runFiltersSchema() map[string]any {
 		"items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"type": map[string]any{"type": "string", "enum": []string{"grep", "grep_v", "jq", "head", "tail", "sort", "uniq", "wc"}},
+				"type": map[string]any{"type": "string", "enum": []string{"grep", "grep_v", "jq", "jq_raw", "head", "tail", "sort", "uniq", "wc"}},
 				"expr": map[string]any{"type": "string"},
 			},
 			"required": []string{"type", "expr"},

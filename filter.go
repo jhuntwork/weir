@@ -149,7 +149,9 @@ func buildStage(input io.Reader, filter Filter) (io.Reader, error) {
 	case FilterGrepV:
 		return newGrepReader(input, filter.Arg, true)
 	case FilterJQ:
-		return newJQReader(input, filter.Arg)
+		return newJQReader(input, filter.Arg, false)
+	case FilterJQRaw:
+		return newJQReader(input, filter.Arg, true)
 	case FilterHead:
 		return newHeadReader(input, filter.Arg)
 	case FilterTail:
@@ -197,13 +199,19 @@ func newGrepReader(input io.Reader, pattern string, invert bool) (io.Reader, err
 
 // --- JQ: pipe through jq process ---
 
-func newJQReader(input io.Reader, expr string) (io.Reader, error) {
+// newJQReader pipes input through jq. raw is jq -r: a string result prints as
+// its text, so a field holding several lines comes out as those lines.
+func newJQReader(input io.Reader, expr string, raw bool) (io.Reader, error) {
 	jqPath, err := exec.LookPath("jq")
 	if err != nil {
 		return nil, fmt.Errorf("jq not found in PATH: %w", err)
 	}
 
-	cmd := exec.Command(jqPath, expr)
+	args := []string{expr}
+	if raw {
+		args = []string{"-r", expr}
+	}
+	cmd := exec.Command(jqPath, args...)
 	cmd.Stdin = input
 
 	var stderr bytes.Buffer
@@ -481,6 +489,8 @@ func filterName(t FilterType) string {
 		return "grep_v"
 	case FilterJQ:
 		return "jq"
+	case FilterJQRaw:
+		return "jq_raw"
 	case FilterHead:
 		return "head"
 	case FilterTail:
@@ -505,9 +515,9 @@ func filterName(t FilterType) string {
 // cannot drift from the filters themselves.
 func ValidateFilters(filters []Filter) error {
 	for _, f := range filters {
-		if f.Type == FilterJQ {
+		if f.Type == FilterJQ || f.Type == FilterJQRaw {
 			if err := validateJQ(f.Arg); err != nil {
-				return fmt.Errorf("filter jq: %w", err)
+				return fmt.Errorf("filter %s: %w", filterName(f.Type), err)
 			}
 			continue
 		}
