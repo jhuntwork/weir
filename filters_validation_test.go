@@ -89,6 +89,36 @@ func TestJQExpressionThatIsValidIsAccepted(t *testing.T) {
 	}
 }
 
+// jq_raw is jq -r: a string holding several lines comes back as those lines,
+// on run and on log_query, and a bad expression is still refused up front.
+func TestJQRawPrintsStringsAsText(t *testing.T) {
+	requireJQ(t)
+	s := serverWith(t, "printf")
+	command := `printf '%s' '{"body":"line one\nline \"two\""}'`
+	text, isErr := call(t, s, "run", map[string]any{
+		"command": command, "cwd": t.TempDir(),
+		"filters": []map[string]string{{"type": "jq_raw", "expr": ".body"}},
+	})
+	if isErr || !strings.HasPrefix(text, "line one\nline \"two\"") {
+		t.Fatalf("got isErr=%v %q", isErr, text)
+	}
+	stored := serverWith(t, "printf")
+	call(t, stored, "run", map[string]any{"command": command, "cwd": t.TempDir()})
+	text, isErr = call(t, stored, "log_query", map[string]any{
+		"id": onlyLog(t, stored).ID, "filters": []map[string]string{{"type": "jq_raw", "expr": ".body"}},
+	})
+	if isErr || !strings.Contains(text, "line one\nline \"two\"") {
+		t.Fatalf("log_query: got isErr=%v %q", isErr, text)
+	}
+	text, isErr = call(t, s, "run", map[string]any{
+		"command": command, "cwd": t.TempDir(),
+		"filters": []map[string]string{{"type": "jq_raw", "expr": ".body["}},
+	})
+	if !isErr || !strings.Contains(text, "filter jq_raw") {
+		t.Fatalf("a bad expression should be refused, got isErr=%v %q", isErr, text)
+	}
+}
+
 // Once the output is stored, a filter that fails mid-run must not take the
 // command down with it.
 func TestFilterRuntimeErrorDoesNotKillALoggedCommand(t *testing.T) {

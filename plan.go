@@ -17,7 +17,7 @@ type Plan struct {
 	Argv        []string
 	Cwd         string            // relative to the call's own cwd; absolute replaces it
 	Env         map[string]string // from NAME=value prefixes
-	Filters     []filterArg       // from pipes into head, tail, wc -l and grep
+	Filters     []filterArg       // from pipes into head, tail, wc -l, grep and jq
 	MergeStderr bool              // from 2>&1
 	Stdin       string            // from here-documents and here-strings
 	Translated  []string          // stable ids, for telemetry
@@ -292,6 +292,20 @@ func exactFilter(argv []string) (filterArg, bool) {
 		}
 	case "grep":
 		return exactGrep(argv[1:])
+	case "jq":
+		// Both filters run the system jq with the same expression.
+		return jqFilter(argv)
+	}
+	return filterArg{}, false
+}
+
+// jqFilter maps `jq EXPR` and `jq -r EXPR`, the forms the filters run.
+func jqFilter(argv []string) (filterArg, bool) {
+	switch {
+	case len(argv) == 2 && !strings.HasPrefix(argv[1], "-"):
+		return filterArg{Type: "jq", Expr: argv[1]}, true
+	case len(argv) == 3 && argv[1] == "-r" && !strings.HasPrefix(argv[2], "-"):
+		return filterArg{Type: "jq_raw", Expr: argv[2]}, true
 	}
 	return filterArg{}, false
 }

@@ -235,6 +235,8 @@ func filterTypeName(t FilterType) string {
 		return "grep_v"
 	case FilterJQ:
 		return "jq"
+	case FilterJQRaw:
+		return "jq_raw"
 	case FilterHead:
 		return "head"
 	case FilterTail:

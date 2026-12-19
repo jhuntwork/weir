@@ -424,9 +424,11 @@ raw output.
 | `uniq`   | built-in       | deduplicate adjacent lines, optional counts  |
 | `wc`     | built-in       | count lines, words, or chars                 |
 | `jq`     | system `jq`    | apply a jq expression to JSON                |
+| `jq_raw` | system `jq -r` | the same, with strings printed as plain text |
 
-`jq` shells out to the system's `jq` binary, which must be in PATH. The others
-are built in.
+`jq` and `jq_raw` shell out to the system's `jq` binary, which must be in PATH.
+The others are built in. Use `jq_raw` when a field holds text: a multi-line
+string then prints as its lines, not as one JSON-quoted line.
 
 **Filter expressions:**
 

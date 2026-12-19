@@ -518,8 +518,8 @@ func suggestFilter(argv []string) (filterArg, string, bool) {
 	case "grep", "egrep":
 		return suggestGrep(argv[1:], argv[0] == "egrep")
 	case "jq":
-		if len(argv) == 2 && !strings.HasPrefix(argv[1], "-") {
-			return filterArg{Type: "jq", Expr: argv[1]}, "Note: the jq filter prints strings JSON-quoted, like jq without -r.", true
+		if f, ok := jqFilter(argv); ok {
+			return f, "", true
 		}
 	}
 	return filterArg{}, "", false

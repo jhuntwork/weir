@@ -157,7 +157,7 @@ func TestFilterChainGrepTail(t *testing.T) {
 func TestJQFilter(t *testing.T) {
 	input := `{"name": "test", "count": 42}`
 
-	r, err := newJQReader(strings.NewReader(input), ".name")
+	r, err := newJQReader(strings.NewReader(input), ".name", false)
 	if err != nil {
 		t.Skipf("jq not available: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestJQFilter(t *testing.T) {
 func TestJQFilterArray(t *testing.T) {
 	input := `[{"id":1,"x":"a"},{"id":2,"x":"b"}]`
 
-	r, err := newJQReader(strings.NewReader(input), ".[].id")
+	r, err := newJQReader(strings.NewReader(input), ".[].id", false)
 	if err != nil {
 		t.Skipf("jq not available: %v", err)
 	}
