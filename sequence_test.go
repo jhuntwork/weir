@@ -188,6 +188,7 @@ func TestStepsRunInOrderAndStopAtAFailure(t *testing.T) {
 // A sequence still going after the soft wait is handed over as one job, and
 // job_wait returns the sequence's answer.
 func TestSlowSequenceIsHandedOverAsOneJob(t *testing.T) {
+	t.Parallel()
 	s, _ := sequenceServer(t, func(c *Config) { c.Defaults.SoftWait = 300 * time.Millisecond })
 	dir := t.TempDir()
 	text, isErr := call(t, s, "run", map[string]any{"command": "sleep 1 && touch done", "cwd": dir})
@@ -206,6 +207,7 @@ func TestSlowSequenceIsHandedOverAsOneJob(t *testing.T) {
 
 // A timeout on the call covers the whole sequence.
 func TestSequenceTimeoutCoversAllSteps(t *testing.T) {
+	t.Parallel()
 	s, _ := sequenceServer(t, nil)
 	dir := t.TempDir()
 	text, _ := call(t, s, "run", map[string]any{"command": "sleep 0.7 && sleep 0.7 && touch late", "cwd": dir, "timeout": 1})

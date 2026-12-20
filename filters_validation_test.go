@@ -25,6 +25,7 @@ func markerExists(dir string) bool {
 // A filter that cannot work must be refused while nothing is running, not after
 // the command has started and then been killed.
 func TestBadFilterIsRejectedBeforeTheCommandStarts(t *testing.T) {
+	t.Parallel()
 	bad := []struct {
 		name   string
 		filter map[string]string

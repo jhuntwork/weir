@@ -67,6 +67,7 @@ func TestMergedRunStoresOneStreamWithoutPrefixes(t *testing.T) {
 
 // A daemon that keeps the shared pipe open must not hold the response hostage.
 func TestMergedRunDoesNotWaitForADaemonHoldingThePipe(t *testing.T) {
+	t.Parallel()
 	s := newShapedServer(t)
 	dir := t.TempDir()
 	start := time.Now()
@@ -110,6 +111,7 @@ func TestMergeStderrIsAnExplicitOption(t *testing.T) {
 // Without merging, a background process that keeps the pipe open must not hold
 // the response after the command has exited either.
 func TestRunDoesNotWaitForADaemonHoldingThePipe(t *testing.T) {
+	t.Parallel()
 	s := newShapedServer(t)
 	dir := t.TempDir()
 	start := time.Now()
@@ -152,6 +154,7 @@ func TestACommandWithNoStdinSeesEndOfInput(t *testing.T) {
 }
 
 func TestDaemonHoldingThePipeIsMentionedNotTreatedAsAnError(t *testing.T) {
+	t.Parallel()
 	s := newShapedServer(t)
 	dir := t.TempDir()
 	text, isErr := runSh(t, s, "sleep 30 & echo $! > pid.txt; echo launched", map[string]any{"cwd": dir})

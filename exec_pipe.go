@@ -10,7 +10,7 @@ import (
 // readerGraceAfterExit is how long weir keeps reading a command's output after
 // the command has exited. Whatever is still holding the pipe after that is a
 // background process, not the command.
-const readerGraceAfterExit = 2 * time.Second
+var readerGraceAfterExit = 2 * time.Second
 
 // eofOnClose reports end of input, not an error, when the pipe is closed under
 // a reader. That is how weir lets go of a pipe a background process still holds.

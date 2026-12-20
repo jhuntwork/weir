@@ -29,6 +29,7 @@ func waitForStdout(t *testing.T, m *JobManager, id, want string) {
 // A descendant that leaves the job's process group and keeps the output pipes
 // open must not make Cancel block forever.
 func TestJobCancelReturnsWithDetachedDescendant(t *testing.T) {
+	t.Parallel()
 	m := testJobs(t, 1)
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	script := `sh -c "set -m; sleep 30 & echo \$! > ` + pidFile + `; echo ready; wait"`
@@ -69,6 +70,7 @@ func TestJobCancelReturnsWithDetachedDescendant(t *testing.T) {
 
 // Cancel must give the job a chance to clean up before killing it.
 func TestJobCancelSendsSIGTERMFirst(t *testing.T) {
+	t.Parallel()
 	m := testJobs(t, 1)
 	j, err := m.Start(`sh -c "trap 'echo cleaned-up; exit 0' TERM; echo ready; while :; do sleep 0.05; done"`, "", nil, nil, "test")
 	if err != nil {
@@ -115,6 +117,7 @@ func TestJobCancelEscalatesToSIGKILL(t *testing.T) {
 // A job that exits normally but leaves a daemon holding its pipes still
 // finishes, and is reported as succeeded.
 func TestJobFinishesWhenDescendantHoldsPipes(t *testing.T) {
+	t.Parallel()
 	m := testJobs(t, 1)
 	pidFile := filepath.Join(t.TempDir(), "pid")
 	t.Cleanup(func() {
