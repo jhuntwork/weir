@@ -83,6 +83,7 @@ func TestRunStreamBudgetStillStopsTheCommandWithoutALog(t *testing.T) {
 }
 
 func TestRunDrainEndsAtTheTimeout(t *testing.T) {
+	t.Parallel()
 	s := newDrainServer(t, 1000)
 	start := time.Now()
 	text, isErr := runSh(t, s, "seq 1 10000; exec sleep 10", map[string]any{

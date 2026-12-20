@@ -90,6 +90,7 @@ func TestOkExitIsChecked(t *testing.T) {
 // A sequence handed over as a job that ends on an allowed exit is a job that
 // succeeded.
 func TestOkExitInAHandedOverSequence(t *testing.T) {
+	t.Parallel()
 	s, _ := sequenceServer(t, func(c *Config) { c.Defaults.SoftWait = 300 * time.Millisecond })
 	text, _ := call(t, s, "run", map[string]any{"cwd": t.TempDir(), "steps": []map[string]any{
 		{"command": "sleep 1"},

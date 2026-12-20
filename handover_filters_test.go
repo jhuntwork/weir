@@ -75,6 +75,7 @@ func TestHandoverFiltersTheSequenceStepRunning(t *testing.T) {
 // their own filters shaped and their logs hold, is not shown under the
 // current step's filters.
 func TestHandoverShowsOnlyTheRunningStepsOutput(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		filters []map[string]any

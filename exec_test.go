@@ -115,6 +115,7 @@ func TestExecuteNonZeroExit(t *testing.T) {
 }
 
 func TestExecuteTimeout(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	parsed := &Parsed{
 		Command: "sh",
@@ -134,6 +135,7 @@ func TestExecuteTimeout(t *testing.T) {
 }
 
 func TestExecuteTimeoutTerminatesProcessGroup(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("process groups are not configured by the non-Unix fallback")
 	}
@@ -143,7 +145,7 @@ func TestExecuteTimeoutTerminatesProcessGroup(t *testing.T) {
 		Command: "sh",
 		Args: []string{
 			"-c",
-			`(sleep 2; printf survived > "$1") & wait`,
+			`(sleep 1.5; printf survived > "$1") & wait`,
 			"sh",
 			marker,
 		},
@@ -156,14 +158,15 @@ func TestExecuteTimeoutTerminatesProcessGroup(t *testing.T) {
 	}
 
 	// Without process-group termination, the background subshell survives the
-	// timed-out shell and writes this marker after two seconds.
-	time.Sleep(2200 * time.Millisecond)
+	// timed-out shell and writes this marker after 1.5 seconds.
+	time.Sleep(1700 * time.Millisecond)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("timed-out command left a child running; marker stat error: %v", err)
 	}
 }
 
 func TestExecuteStreamLimitTerminatesProcessGroup(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("process groups are not configured by the non-Unix fallback")
 	}
@@ -173,7 +176,7 @@ func TestExecuteStreamLimitTerminatesProcessGroup(t *testing.T) {
 		Command: "sh",
 		Args: []string{
 			"-c",
-			`(sleep 2; printf survived > "$1") & while :; do printf x; done`,
+			`(sleep 1; printf survived > "$1") & while :; do printf x; done`,
 			"sh",
 			marker,
 		},
@@ -184,7 +187,7 @@ func TestExecuteStreamLimitTerminatesProcessGroup(t *testing.T) {
 
 	// Stream-limit cleanup must terminate the same process group used for a
 	// context timeout, including the background subshell.
-	time.Sleep(2200 * time.Millisecond)
+	time.Sleep(1200 * time.Millisecond)
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("stream-limited command left a child running; marker stat error: %v", err)
 	}

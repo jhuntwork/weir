@@ -34,6 +34,7 @@ func TestJobStartOmittedTimeoutInheritsTheDefault(t *testing.T) {
 
 // A job that must outlive the default is exactly what job_start is for.
 func TestJobStartZeroTimeoutMeansNoLimit(t *testing.T) {
+	t.Parallel()
 	m := jobsWithDefaultTimeout(t, 1)
 	j, err := m.Start(`sh -c "sleep 2; echo survived"`, "", nil, intp(0), "test")
 	if err != nil {
@@ -52,6 +53,7 @@ func TestJobStartZeroTimeoutMeansNoLimit(t *testing.T) {
 }
 
 func TestJobStartExplicitTimeoutIsHonored(t *testing.T) {
+	t.Parallel()
 	m := jobsWithDefaultTimeout(t, 60)
 	j, err := m.Start(`sh -c "sleep 10"`, "", nil, intp(1), "test")
 	if err != nil {
@@ -108,6 +110,7 @@ func TestJobStartDescriptionSaysWhenToUseIt(t *testing.T) {
 // A run that hits its timeout is stopped; the response must say how to run it
 // without that limit.
 func TestRunTimeoutNamesTheJobStartCall(t *testing.T) {
+	t.Parallel()
 	s := newLoggedServer(t, nil)
 	text, _ := call(t, s, "run", map[string]any{"command": `sh -c 'sleep 5'`, "timeout": 1})
 	for _, want := range []string{"timed out", "stopped", `job_start {"command":"sh -c 'sleep 5'","timeout":0}`} {

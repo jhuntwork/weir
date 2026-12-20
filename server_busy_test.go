@@ -57,6 +57,7 @@ func TestReaderStaysResponsiveWhenEverySlotIsTaken(t *testing.T) {
 }
 
 func TestClientCancellationStopsTheCommandAndSendsNoResponse(t *testing.T) {
+	t.Parallel()
 	r := startTestServer(t)
 	dir := t.TempDir()
 	r.call(5, "run", fmt.Sprintf(`{"command":"sh -c 'echo $$ > pid.txt; sleep 30'","cwd":%q}`, dir))

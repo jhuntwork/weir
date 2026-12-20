@@ -18,7 +18,7 @@ var processKillGrace = 3 * time.Second
 // on I/O after the context ends or the process exits. Without a bound, a
 // descendant that leaves the process group but keeps the output pipes open
 // blocks Wait forever.
-const processWaitSlack = 2 * time.Second
+var processWaitSlack = 2 * time.Second
 
 // configureProcessTree puts each direct Weir child in its own process group.
 // Context cancellation (timeout or explicit cancel) sends SIGTERM to the whole

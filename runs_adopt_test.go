@@ -83,6 +83,7 @@ func TestFastRunIsUnchangedByTheSoftWait(t *testing.T) {
 // The point of the whole phase: a slow command is not killed, and its handle is
 // not lost.
 func TestSlowRunIsAdoptedAndNotKilled(t *testing.T) {
+	t.Parallel()
 	s := adoptServer(t, 300*time.Millisecond)
 	dir := t.TempDir()
 	start := time.Now()
@@ -116,6 +117,7 @@ func TestSlowRunIsAdoptedAndNotKilled(t *testing.T) {
 }
 
 func TestAdoptedRunKeepsItsOutputInTheLog(t *testing.T) {
+	t.Parallel()
 	s := adoptServer(t, 200*time.Millisecond)
 	text, _ := slowRun(t, s, "echo first; sleep 1; echo $((6*7))-done-line", nil)
 	id := jobIDFromStillRunning(t, text)
@@ -167,6 +169,7 @@ func TestRunIsListedBeforeItsWaitEnds(t *testing.T) {
 }
 
 func TestClientCancellationDuringTheSoftWaitStillKills(t *testing.T) {
+	t.Parallel()
 	cfg := &Config{
 		Commands: map[string]CommandConfig{"sh": {}},
 		Defaults: DefaultConfig{Timeout: 10, MaxOutputBytes: 1024, MaxStreamBytes: 1 << 20, SoftWait: 5 * time.Second},
@@ -186,6 +189,7 @@ func TestClientCancellationDuringTheSoftWaitStillKills(t *testing.T) {
 }
 
 func TestExplicitTimeoutStillStopsAnAdoptedRun(t *testing.T) {
+	t.Parallel()
 	s := adoptServer(t, 200*time.Millisecond)
 	text, _ := slowRun(t, s, "sleep 30", map[string]any{"timeout": 1})
 	id := jobIDFromStillRunning(t, text)
