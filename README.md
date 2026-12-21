@@ -612,6 +612,9 @@ matches entries by name glob, type (file/dir/symlink), depth, modification
 time, and size. Supports exclude patterns matched against basenames.
 
 No `-exec`, no `-delete`, no shell evaluation, no permission changes.
+Unknown parameters are rejected before the search starts, with a suggestion when
+one is close to a declared parameter. This prevents a misspelled `name` filter
+from turning into an unfiltered search.
 It exists so agents can explore the filesystem without needing a real `find` in
 the allowlist. `path` is required.
 

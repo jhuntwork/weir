@@ -88,7 +88,7 @@ func (s *Server) registerTools() {
 							"cwd":          map[string]any{"type": "string", "description": "Relative to the call's cwd."},
 							"env":          map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}},
 							"stdin":        map[string]any{"type": "string"},
-							"filters":      map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+							"filters":      runFiltersSchema(),
 							"merge_stderr": map[string]any{"type": "boolean"},
 							"ok_exit":      map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "As ok_exit on a single run: exit codes besides 0 that do not stop the sequence."},
 						},
@@ -106,6 +106,8 @@ func (s *Server) registerTools() {
 A safe, built-in alternative to the 'find' command. Searches a directory tree
 with filters for name pattern, file type, depth, modification time, and size.
 No exec, no delete, no shell evaluation — this is a pure query tool.
+Unknown parameters are rejected before the search starts, with a suggestion when
+one is close to a declared parameter.
 
 The path must be a specific directory (not "/" or system roots like /proc, /sys, /dev).`,
 		InputSchema: map[string]any{

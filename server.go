@@ -349,13 +349,30 @@ func (s *Server) handleToolCall(ctx context.Context, enc *json.Encoder, req *req
 		return
 	}
 	start := time.Now()
-	result := h(ctx, p.Arguments)
+	var result *ToolResult
+	if tool, ok := s.toolDefinition(p.Name); ok {
+		if err := validateToolArguments(p.Name, tool.InputSchema, p.Arguments); err != nil {
+			result = errorResult(err.Error())
+		}
+	}
+	if result == nil {
+		result = h(ctx, p.Arguments)
+	}
 	s.writeResult(enc, req.ID, result)
 	if s.metrics != nil {
 		event := callMetricsEvent(p.Name, result, time.Since(start), ctx.Err() != nil)
 		event.recordSelectors(p.Arguments)
 		s.metrics.Record(event)
 	}
+}
+
+func (s *Server) toolDefinition(name string) (Tool, bool) {
+	for _, tool := range s.tools {
+		if tool.Name == name {
+			return tool, true
+		}
+	}
+	return Tool{}, false
 }
 
 // callMetricsEvent is the record of one answered tools/call: which tool, how
