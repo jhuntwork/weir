@@ -98,6 +98,39 @@ shell_tool = false
 To try it for a single session, run `codex --disable shell_tool`.
 `codex mcp list` shows the server.
 
+### Pi
+
+Add Weir as a user-level MCP server and expose its tools directly. Pi's default
+MCP exposure is `codemode`, which keeps tools out of the model's direct tool
+list, so use `--exposure direct` for the same behavior as Claude Code and Codex:
+
+```
+pi mcp add weir --exposure direct -- weir
+pi mcp list
+```
+
+Pi enables `read`, `bash`, `edit`, and `write` by default. Remove its shell and
+keep the file tools plus every Weir tool for one session with:
+
+```
+pi --tools read,edit,write,'mcp__weir__*'
+```
+
+To make that selection persistent, put this in `~/.pi/agent/settings.json`:
+
+```json
+{
+  "defaultTools": ["read", "edit", "write", "mcp__weir__*"]
+}
+```
+
+Use `.pi/mcp.json` and `.pi/settings.json` instead when the setup belongs to one
+trusted project. `pi mcp list` validates the connection, and `/mcp` lets you
+inspect or reconnect it in an interactive session. Pi sends standard MCP
+`initialize` metadata, so Weir records `client` and `client_version` for Pi in
+metrics just as it does for Claude Code and Codex. Pi transcripts live under
+`~/.pi/agent/sessions`; the `report` tool reads them when they are present.
+
 ### Other clients
 
 Most other MCP clients take a JSON entry like this one. Check where your client
@@ -113,6 +146,7 @@ keeps it, and how it turns off its built-in terminal or shell tool:
   }
 }
 ```
+
 
 When weir starts it writes one line to stderr saying which mode it is in, for
 example `[weir] ready (any command except shells, ...)`. Most clients put that
@@ -314,15 +348,25 @@ used, weir starts without telemetry and says so on stderr.
 
 ### Measuring whether it works
 
-Run the report with Python 3.
+Run the report with the built-in MCP `report` tool. For offline analysis, the
+same report remains available with Python 3:
+
+```json
+{"since":"2026-12-01"}
+```
 
 ```sh
 python3 scripts/weir-report.py [--since 2026-12-01] [--metrics DIR] [--transcripts DIR]
 ```
 
-It reads the metrics, and, by default, Claude Code's session files in
-`~/.claude/projects` (`--transcripts ""` skips them). The transcripts provide
-a Bash baseline from before Weir. The report covers
+The built-in report reads the server's metrics directory and, by default, the
+usual Claude Code, Codex, and Pi transcript directories. The Python version reads
+Claude Code transcripts by default and accepts `--transcripts ""` to skip them.
+Both versions read the same daily JSONL records. The built-in tool also accepts
+`metrics_dir`, `transcripts_dir`, and `include_transcripts`.
+
+It reads the metrics without rerunning commands. The transcripts provide a
+Bash baseline from before Weir. The report covers
 
 - refusals, and whether the next call recovered;
 - translated habits, sequences, filters and `ok_exit`;
@@ -371,7 +415,7 @@ cat ~/.local/share/weir/metrics/*.jsonl \
 
 ## Tools
 
-Tools that can block (`run`, `find`, `job_wait`, `job_cancel`, `log_query`) are
+Tools that can block (`run`, `find`, `report`, `job_wait`, `job_cancel`, `log_query`) are
 served concurrently, so a long `job_wait` does not delay a `job_cancel`. Other
 requests are handled in the order they arrive. At most 16 of them run at once.
 A request beyond that is answered immediately with a "busy" error and nothing
@@ -382,6 +426,29 @@ it gets through even when every other slot is taken.
 A client can cancel a request it has sent (MCP `notifications/cancelled`). Weir
 stops the work, which kills the command a `run` started, or ends a `job_wait`
 without touching its job, and sends no response, as the spec asks.
+
+Run the report from an MCP client with the `report` tool:
+
+```json
+{"since":"2026-12-01"}
+```
+
+It reads Weir's daily JSONL metrics without rerunning commands. By default it
+uses the server's metrics directory and checks the usual Claude Code, Codex, and Pi
+transcript directories. Set `transcripts_dir` to an explicit directory, or pass
+an empty string (or `include_transcripts: false`) to omit transcript comparison.
+The original Python implementation remains at `scripts/weir-report.py` for
+offline analysis and compatibility with older data workflows.
+
+### report
+
+Reads retained metrics and optional Claude Code, Codex, and Pi transcript JSONL
+files and returns a plain-text usage analysis. It never executes a command. Use
+`since` to select a UTC date range. `metrics_dir` selects another metrics
+folder; `transcripts_dir` selects one transcript tree, and an empty value or
+`include_transcripts: false` skips transcript comparison. When omitted, Weir
+checks `~/.claude/projects`, `~/.codex/sessions`, and `~/.pi/agent/sessions` when
+those directories exist.
 
 ### run
 
