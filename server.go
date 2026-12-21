@@ -15,7 +15,7 @@ import (
 // own goroutines so a later request, such as job_cancel, is still served.
 // Every other request is handled inline, in arrival order, so a client may
 // pipeline dependent calls such as job_start then job_get.
-var asyncTools = map[string]bool{"run": true, "find": true, "job_wait": true, "job_cancel": true, "log_query": true}
+var asyncTools = map[string]bool{"run": true, "find": true, "report": true, "job_wait": true, "job_cancel": true, "log_query": true}
 
 // maxInFlight bounds concurrently running async requests. A request beyond it
 // is answered at once with busyMessage, so the reader never waits.
@@ -87,7 +87,7 @@ func annotationsFor(name string) *ToolAnnotations {
 		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), OpenWorldHint: ptr(true)}
 	case "job_cancel", "job_cleanup":
 		return &ToolAnnotations{ReadOnlyHint: ptr(false), DestructiveHint: ptr(true), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
-	case "find", "job_get", "job_wait", "job_list", "job_logs", "log_query", "log_list":
+	case "find", "report", "job_get", "job_wait", "job_list", "job_logs", "log_query", "log_list":
 		return &ToolAnnotations{ReadOnlyHint: ptr(true), DestructiveHint: ptr(false), IdempotentHint: ptr(true), OpenWorldHint: ptr(false)}
 	}
 	return nil
@@ -160,6 +160,7 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 	s.registerTools()
 	s.registerJobTools()
 	s.registerLogTools()
+	s.registerReportTool()
 	return s
 }
 

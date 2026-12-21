@@ -162,6 +162,7 @@ func TestEveryToolCarriesHonestAnnotations(t *testing.T) {
 		"run":         {false, true, true},
 		"job_start":   {false, true, true},
 		"find":        {true, false, false},
+		"report":      {true, false, false},
 		"job_get":     {true, false, false},
 		"job_wait":    {true, false, false},
 		"job_list":    {true, false, false},
