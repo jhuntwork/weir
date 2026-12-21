@@ -33,7 +33,7 @@ read tools (`find`, `log_query`, `job_logs`, and the rest) are marked read-only.
 
 ## Install
 
-Weir needs Go 1.26 or later to build.
+Weir needs Go 1.27 or later to build.
 
 ```
 go install github.com/jhuntwork/weir@latest
