@@ -169,7 +169,7 @@ func (h *runHandle) finish(response *ToolResult, result *RunResult, execErr erro
 	} else {
 		delete(m.jobs, r.job.ID)
 	}
-	close(r.done)
+	m.completeLocked(r)
 }
 
 // runEnd maps how a run ended to a job state.

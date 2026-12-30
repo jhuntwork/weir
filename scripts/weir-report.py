@@ -320,7 +320,7 @@ def report_costs(rep, runs, calls):
 
 def report_metrics(rep, records):
     calls = [r for r in records if r.get("event") == "call"]
-    records = [r for r in records if r.get("event") != "call"]
+    records = [r for r in records if not r.get("event")]
     rep.section("Weir server versions")
     for label, rows in (("Commands", records), ("Calls", calls)):
         versions = Counter(r.get("server_version") or "unknown" for r in rows)

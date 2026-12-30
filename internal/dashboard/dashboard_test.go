@@ -61,3 +61,29 @@ func TestDashboardHTTP(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestBehaviorByVersion(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	events := []string{
+		`"server_version":"0.8.0","tool":"job_wait","event":"call","session":"s","job_id":"j","requested_timeout":60,"duration_ms":60000,"response_bytes":200`,
+		`"server_version":"0.8.0","tool":"job_wait","event":"call","session":"s","job_id":"j","requested_timeout":60,"duration_ms":60000,"response_bytes":200,"include_output":true`,
+		`"server_version":"0.9.0","tool":"job_wait","event":"call","session":"s","job_id":"j","requested_timeout":60,"duration_ms":60000`,
+		`"server_version":"0.9.0","tool":"run","allowed":true,"requested_max_bytes":0,"ok_exit":[1,2,3],"exit_code":2`,
+		`"server_version":"0.9.0","tool":"run","allowed":true,"requested_max_bytes":100,"exit_code":0`,
+		`"server_version":"0.9.0","tool":"log_query","event":"call"`,
+		`"tool":"run","event":"call"`,
+	}
+	var data strings.Builder
+	for _, e := range events {
+		fmt.Fprintf(&data, "{\"ts\":%q,%s}\n", now.Format(time.RFC3339), e)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-30.jsonl"), []byte(data.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := readDashboard(dir, now, 24)
+	old, newer := d.Versions["0.8.0"], d.Versions["0.9.0"]
+	if old.Waits.Measured != 1 || old.Waits.Overlap != 1 || old.ResponseBytes != 400 || old.Calls != 2 || newer.Waits.Measured != 0 || newer.Runs != 2 || newer.Raised != 1 || newer.BroadAccepted != 1 || newer.Reads != 1 || d.Versions["Unknown"].Calls != 1 {
+		t.Fatalf("old=%+v newer=%+v", old, newer)
+	}
+}

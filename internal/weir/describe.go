@@ -91,7 +91,7 @@ func (s *Server) runDescription() string {
 
 	var d strings.Builder
 	if s.logs != nil {
-		d.WriteString("Run a command and get its output, kept and bounded. Everything it prints is stored, so you never need to run it again to see more: long output comes back as its start and its end (where failures are), with the exact log_query call for the rest.\n")
+		d.WriteString("Run a command and get its output, kept and bounded. Everything it prints is stored, so you never need to run it again to see more: long output comes back as its start and its end (where failures are), with the exact log_query call for the rest. Start with default limits. For another view of the same output, use log_query with lines or grep before raising max_bytes or rerunning.\n")
 	} else {
 		d.WriteString("Run a command and get its output, with filters to keep it small.\n")
 	}

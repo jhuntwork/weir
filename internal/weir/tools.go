@@ -71,12 +71,12 @@ func (s *Server) registerTools() {
 				},
 				"max_bytes": map[string]any{
 					"type":        "integer",
-					"description": "Maximum output bytes to return after filters. 0 for unlimited. Omit to use the configured default.",
+					"description": "Maximum output bytes after filters. Omit for the default first view. Raise only when needed. 0 disables this limit.",
 				},
 				"ok_exit": map[string]any{
 					"type":        "array",
 					"items":       map[string]any{"type": "integer"},
-					"description": "Non-zero exit codes that count as success, for a command whose exit status is an answer: [1] for rg or grep finding nothing, git diff --quiet finding changes, or test being false. 0 always counts. In steps, a step exiting with one of them does not stop the sequence.",
+					"description": "Non-zero exit codes that count as success, for a command whose exit status is an answer: [1] for rg or grep finding nothing, git diff --quiet finding changes, or test being false. 0 always counts. List only codes you have checked for that command. In steps, a step exiting with one of them does not stop the sequence.",
 				},
 				"steps": map[string]any{
 					"type":        "array",

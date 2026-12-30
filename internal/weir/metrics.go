@@ -20,17 +20,21 @@ type StepView struct {
 	Reason string `json:"reason,omitempty"`
 }
 
-// MetricsEvent is a single recorded tool invocation.
+// MetricsEvent records a command, tool call or job lifecycle event.
 //
-// There are two kinds. A command record (Event empty) describes one command
+// A command record (Event empty) describes one command
 // run, refused or searched: a run, each step of a sequence, a find. A call
 // record (Event "call") is written for every tools/call when weir answers it,
 // and says how large the answer was. A run that is handed over to a job has a
 // command record when its command ends and a call record when the call is
 // answered, so the two are counted apart.
+// A job_finished record marks an explicit or handed-over job reaching a
+// terminal state. Notification events are separate from tool responses.
 type MetricsEvent struct {
-	Timestamp string `json:"ts"`
-	Event     string `json:"event,omitempty"` // "call" for a call record
+	NotificationBytes int    `json:"notification_bytes,omitempty"`
+	PeakWaiters       int    `json:"peak_waiters,omitempty"`
+	Timestamp         string `json:"ts"`
+	Event             string `json:"event,omitempty"` // "call" for a call record
 	// Session names the weir process, which serves one client connection;
 	// Client and ClientVersion are what that client said in initialize.
 	Session           string            `json:"session,omitempty"`
@@ -230,7 +234,7 @@ func (mc *MetricsCollector) Record(event MetricsEvent) {
 		return
 	}
 	if event.Timestamp == "" {
-		event.Timestamp = time.Now().UTC().Format(time.RFC3339)
+		event.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	event.Env = redactEnv(event.Env)
 

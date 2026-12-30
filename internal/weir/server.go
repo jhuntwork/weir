@@ -146,6 +146,7 @@ func NewServer(cfg *Config, version string, metrics *MetricsCollector) *Server {
 	if err != nil {
 		panic(fmt.Sprintf("weir jobs: %v", err)) // not reachable without a directory
 	}
+	jobs.metrics = metrics
 	s.jobs = jobs
 	if cfg.Logs.Root != "" {
 		logs, err := NewLogStore(cfg.Logs, defaultLogEnv())

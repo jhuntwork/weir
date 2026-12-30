@@ -97,7 +97,7 @@ func TestSlowRunIsAdoptedAndNotKilled(t *testing.T) {
 	id := jobIDFromStillRunning(t, text)
 	for _, want := range []string{
 		fmt.Sprintf(`job_wait {"id":%q`, id), fmt.Sprintf(`job_logs {"id":%q}`, id), fmt.Sprintf(`job_cancel {"id":%q}`, id),
-		"did not stop it", "weir session ends",
+		"did not stop it", "weir session ends", "one job_wait per job at a time",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("response should contain %q:\n%s", want, text)

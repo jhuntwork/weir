@@ -53,7 +53,42 @@ type dashboardRun struct {
 	MS                 int64
 	Saved              int
 }
+type versionStats struct {
+	Runs, Raised, BroadAccepted, Reads, Calls, ResponseBytes int
+	Waits                                                    weir.WaitStats
+}
+
+func (v *versionStats) record(t time.Time, e *weir.MetricsEvent) {
+	if e.Event == "call" {
+		v.Calls++
+		v.ResponseBytes += e.ResponseBytes
+		switch e.Tool {
+		case "job_wait":
+			if e.Cancelled {
+				return
+			}
+			var timeout int64
+			if e.RequestedTimeout != nil {
+				timeout = int64(*e.RequestedTimeout)
+			}
+			v.Waits.Observe(t, e.Session, e.JobID, timeout, e.IncludeOutput == nil || *e.IncludeOutput, e.DurationMs, e.Outcome == "running", int64(e.ResponseBytes))
+		case "log_query":
+			v.Reads++
+		}
+	} else if e.Event == "" && e.Tool == "run" && e.Allowed && e.RejectionReason == "" {
+		v.Runs++
+		if e.RequestedMaxBytes != nil && weir.RaisedByteLimit(int64(*e.RequestedMaxBytes)) {
+			v.Raised++
+		}
+		if e.ExitCode != nil && *e.ExitCode != 0 && len(e.OkExit) >= 3 && slices.Contains(e.OkExit, *e.ExitCode) {
+			v.BroadAccepted++
+		}
+	}
+}
+
 type dashboardData struct {
+	Versions map[string]*versionStats
+
 	Window, Updated                                                                                         string
 	Calls, Runs, Completed, Success, Sessions, Refused, Filtered, Translated, Repeated, Raw, Shown, Skipped int
 	Median, P95                                                                                             int64
@@ -75,8 +110,9 @@ func dashboardBytes(n int) string {
 
 func dashboardHandler(dir, addr string) http.Handler {
 	page := template.Must(template.New("dashboard").Funcs(template.FuncMap{
-		"windows": func() []string { return []string{"1h", "24h", "7d", "30d"} },
-		"size":    dashboardBytes, "sub": func(a, b int) int { return a - b },
+		"meanSize": func(n, c int) string { return dashboardBytes(n / c) },
+		"windows":  func() []string { return []string{"1h", "24h", "7d", "30d"} },
+		"size":     dashboardBytes, "sub": func(a, b int) int { return a - b },
 		"tokens": func(a, b int) int { return max(0, a-b) / 4 },
 		"pct": func(a, b int) string {
 			if b == 0 {
@@ -123,7 +159,7 @@ func readDashboard(dir string, now time.Time, hours int) dashboardData {
 	start := now.Add(-span)
 	count := map[int]int{1: 30, 24: 24, 168: 28, 720: 30}[hours]
 	width := span / time.Duration(count)
-	d := dashboardData{Updated: now.Format("15:04:05 UTC"), Clients: map[string]int{}, Bars: make([]dashboardBar, count), MaxCalls: 1, MaxSaved: 1}
+	d := dashboardData{Versions: map[string]*versionStats{}, Updated: now.Format("15:04:05 UTC"), Clients: map[string]int{}, Bars: make([]dashboardBar, count), MaxCalls: 1, MaxSaved: 1}
 	for i := range d.Bars {
 		d.Bars[i].Label = start.Add(time.Duration(i) * width).Format("Jan 02 15:04")
 	}
@@ -161,6 +197,14 @@ func readDashboard(dir string, now time.Time, hours int) dashboardData {
 			if t.Before(start) || t.After(now) {
 				continue
 			}
+			version := e.ServerVersion
+			if version == "" {
+				version = "Unknown"
+			}
+			if d.Versions[version] == nil {
+				d.Versions[version] = new(versionStats)
+			}
+			d.Versions[version].record(t, &e)
 			bar := &d.Bars[min(count-1, int(t.Sub(start)/width))]
 			if e.Session != "" {
 				sessions[e.Session] = true

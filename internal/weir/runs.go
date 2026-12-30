@@ -65,7 +65,7 @@ func (s *Server) stillRunning(h *runHandle, job *Job, wait time.Duration) string
 	if job.Steps > 0 {
 		fmt.Fprintf(&b, "It is a sequence of %d steps, now on step %d: `%s`. The rest run after it, and the sequence stops at the first step that fails. job_wait returns the sequence's result.\n", job.Steps, job.Step, quoteArgv(job.Argv))
 	}
-	b.WriteString("Follow it with:\n")
+	b.WriteString("Choose one action. Send one job_wait per job at a time.\n")
 	b.WriteString(jobCall("job_wait", map[string]any{"id": job.ID, "timeout": 60, "include_output": true}) + "\n")
 	b.WriteString(jobCall("job_logs", map[string]any{"id": job.ID}) + "\n")
 	b.WriteString(jobCall("job_cancel", map[string]any{"id": job.ID}) + "\n")
