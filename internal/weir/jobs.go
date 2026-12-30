@@ -449,7 +449,7 @@ func (m *JobManager) completeLocked(r *jobRuntime) {
 			tool = "run"
 		}
 		m.metrics.Record(MetricsEvent{
-			Event: "job_finished", Tool: tool, Allowed: true, Timestamp: r.job.FinishedAt.Format(time.RFC3339Nano),
+			Event: "job_finished", DurationMs: r.job.DurationMs, Tool: tool, Allowed: true, Timestamp: r.job.FinishedAt.Format(time.RFC3339Nano),
 			JobID: r.job.ID, LogID: r.job.LogID, Outcome: string(r.job.State), PeakWaiters: r.peakWaiters,
 		})
 	}

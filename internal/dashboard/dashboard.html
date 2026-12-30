@@ -23,21 +23,35 @@ meter::-moz-meter-bar{background:var(--bar,#92ebc8);border-radius:3px}
 <main>
 {{if .Skipped}}<section class="full">{{.Skipped}} files or records could not be read. Totals may be incomplete.</section>{{end}}
 {{if not (or .Calls .Runs .Refused)}}<section class="full">No activity in this window. Try a longer range or check the metrics directory.</section>{{end}}
-<section><h2>Output reduction</h2><strong><em>{{pct (sub .Raw .Shown) .Raw}}</em></strong><small>{{size .Raw}} → {{size .Shown}}</small></section>
-<section><h2>Tool calls</h2><strong>{{.Calls}}</strong><small>{{.Sessions}} sessions</small></section>
-<section><h2>Commands</h2><strong>{{.Runs}}</strong><small>{{pct .Success .Completed}} success · {{.Completed}} exits</small></section>
-<section><h2>Median duration</h2><strong>{{if .Runs}}{{.Median}} ms{{else}}—{{end}}</strong><small>p95 · {{.P95}} ms</small></section>
-<section class="half"><h2>Output saved</h2><div class="row"><b>{{size (sub .Raw .Shown)}}</b><small>≈ {{tokens .Raw .Shown}} tokens at 4 B/token</small></div>
+<section><h2>Logs revisited</h2><strong><em>{{.UniqueLogs}}</em></strong><small>{{.Reads}} successful log queries</small></section>
+<section><h2>Response text</h2><strong>{{size .ResponseBytes}}</strong><small>{{if .Calls}}{{meanSize .ResponseBytes .Calls}} per call · {{.Calls}} calls{{else}}No calls{{end}}</small></section>
+<section><h2>Command success</h2><strong>{{pct .Success .Completed}}</strong><small>{{.Runs}} commands · {{.Sessions}} sessions</small></section>
+<section><h2>Output reduction</h2><strong>{{pct (sub .Raw .Shown) .Raw}}</strong><small>{{size .Raw}} raw → {{size .Shown}} shown</small></section>
+<section class="half"><h2>Execution reuse</h2>
+<div class="row">Original runtime · {{.LinkedLogs}} logs <b>{{if .LinkedLogs}}{{elapsed .OriginalMS}}{{else}}—{{end}}</b></div>
+<div class="row">Query time · {{.Reads}} reads <b>{{elapsed .ReadMS}}</b></div>
+<div class="row">Text returned by reads <b>{{size .ReadBytes}}</b></div>
+<div class="row">Estimated rerun time <b><em>{{if .LinkedReads}}{{elapsed .ReplayMS}}{{else}}—{{end}}</em></b></div>
+<small>Assumes one rerun per matched read at the original duration. {{.LinkedReads}} of {{.Reads}} reads matched a command in this window.</small></section>
+<section class="half"><h2>Response cost</h2>
+<div class="row">Run and job start <b>{{size .StartBytes}}</b></div>
+<div class="row">Job follow-ups and log queries <b>{{size .FollowupBytes}}</b></div>
+<div class="row">Other tool responses <b>{{size .OtherBytes}}</b></div>
+<div class="row">Serialized MCP replies <b>{{if .WireCalls}}{{size .WireBytes}}{{else}}—{{end}}</b></div>
+<small>Serialized sizes include JSON framing for {{.WireCalls}} of {{.Calls}} calls. Text counts exclude framing. Neither measures model tokens.</small></section>
+<section class="half"><h2>Output omitted from initial views</h2><div class="row"><b>{{size (sub .Raw .Shown)}}</b><small>Includes requested filters</small></div>
 <div class="chart">{{range .Bars}}<meter min="0" max="{{$.MaxSaved}}" value="{{.Saved}}" title="{{.Label}} UTC · {{size .Saved}}"></meter>{{end}}</div>
 {{template "axis" .}}</section>
-<section class="half" style="--bar:#9fbaff"><h2>Call volume</h2><div class="row"><b>{{.Calls}} calls</b><small>By client below</small></div>
+<section class="half" style="--bar:#9fbaff"><h2>Call volume</h2><div class="row"><b>{{.Calls}} calls</b><small>{{.Sessions}} sessions</small></div>
 <div class="chart">{{range .Bars}}<meter min="0" max="{{$.MaxCalls}}" value="{{.Calls}}" title="{{.Label}} UTC · {{.Calls}} calls"></meter>{{end}}</div>{{template "axis" .}}</section>
 <section class="half"><h2>Command behavior</h2>
+<div class="row">Median / p95 duration <b>{{if .Runs}}{{elapsed .Median}} / {{elapsed .P95}}{{else}}—{{end}}</b></div>
 <div class="row">Refusals <b>{{.Refused}}</b></div><div class="row">Filtered runs <b>{{.Filtered}}</b></div>
-<div class="row">Shell translations <b>{{.Translated}}</b></div><div class="row">Successful repeats within 10 min <b>{{.Repeated}}</b></div></section>
+<div class="row">Shell translations <b>{{.Translated}}</b></div><div class="row">Successful repeats within 10 min <b>{{.Repeated}}</b></div>
+<div class="row">Unsuccessful log queries <b>{{.ReadErrors}}</b></div></section>
 <section class="half"><h2>Calls by client</h2>{{range $client,$n:=.Clients}}<div class="row">{{$client}} <b>{{$n}}</b></div>{{else}}—{{end}}</section>
 <section class="full"><h2>Behavior by Weir version</h2>
-<table><thead><tr><th>Version</th><th>Calls</th><th>Response bytes / call</th><th>Runs</th><th>Higher limits</th><th>Log reads</th><th>Accepted exits¹</th><th>Likely overlapping waits</th></tr></thead>
+<table><thead><tr><th>Version</th><th>Calls</th><th>Response bytes / call</th><th>Runs</th><th>Higher limits</th><th>Log queries</th><th>Accepted exits¹</th><th>Likely overlapping waits</th></tr></thead>
 <tbody>{{range $version,$v:=.Versions}}<tr><td>{{$version}}</td><td>{{$v.Calls}}</td><td>{{if $v.Calls}}{{meanSize $v.ResponseBytes $v.Calls}}{{else}}—{{end}}</td>
 <td>{{$v.Runs}}</td><td>{{$v.Raised}} · {{pct $v.Raised $v.Runs}}</td><td>{{$v.Reads}}</td><td>{{$v.BroadAccepted}}</td>
 <td>{{$v.Waits.Overlap}} / {{$v.Waits.Measured}} · {{pct $v.Waits.Overlap $v.Waits.Measured}}</td></tr>{{else}}<tr><td colspan="8">No metrics in this window</td></tr>{{end}}</tbody></table>
@@ -45,8 +59,8 @@ meter::-moz-meter-bar{background:var(--bar,#92ebc8);border-radius:3px}
 Waits compare timed repeats with matching options for the same session and job. Workloads vary by version.</small></section>
 <section class="full"><h2>Slowest commands</h2>{{template "runs" .Slow}}</section>
 <section class="full"><h2>Recent commands</h2>{{template "runs" .Recent}}</section>
-</main><footer>Output compares measured command bytes before and after processing. Token estimates exclude response formatting and later log reads.</footer>
+</main><footer>Output compares measured command bytes before and after processing. Reduction includes requested filters and excludes later reads. It does not measure savings versus a shell.</footer>
 </body></html>
 {{define "axis"}}<footer>{{(index .Bars 0).Label}} UTC <span>Now</span></footer>{{end}}
-{{define "runs"}}<table><thead><tr><th>Time · UTC</th><th>Executable</th><th>Exit</th><th>Duration</th><th>Saved</th></tr></thead>
+{{define "runs"}}<table><thead><tr><th>Time · UTC</th><th>Executable</th><th>Exit</th><th>Duration</th><th>Omitted</th></tr></thead>
 <tbody>{{range .}}<tr><td>{{.Time}}</td><td>{{.Name}}</td><td>{{.Status}}</td><td>{{.MS}} ms</td><td>{{size .Saved}}</td></tr>{{else}}<tr><td colspan="5">No commands recorded</td></tr>{{end}}</tbody></table>{{end}}

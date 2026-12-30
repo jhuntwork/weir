@@ -5,10 +5,10 @@ it saves command output and shows the start and end of long results. The agent
 can use the supplied `log_query` call to read more without rerunning the command.
 Commands still running after 20 seconds become jobs the agent can watch or cancel.
 
-Run [`weir dashboard`](#local-dashboard) to see how much output stays out of
-your agent's context. This 24-hour view uses sample data.
+Run [`weir dashboard`](#local-dashboard) to see how often agents reuse stored
+output and how much text Weir returns. This 24-hour view uses sample data.
 
-[![Weir dashboard showing output reduction, command duration, and hourly tool calls](docs/dashboard.png)](#local-dashboard)
+[![Weir dashboard showing execution reuse, response cost and output reduction](docs/dashboard.png)](#local-dashboard)
 
 When `swamp` is allowed, the `run` tool description encourages agents to put
 recurring operations in [Swamp](https://swamp-club.com/) extensions. For a
@@ -317,7 +317,8 @@ command attempt, including denied ones, and how long to keep them. Defaults to
 A command record describes one command run,
 refused or searched: a `run`, each step of a sequence, a `find`. A call record
 (`"event":"call"`) is written for every tool call weir answers, with
-`response_bytes`, the size of the text it returned, plus `is_error` and
+`response_bytes`, the size of the result text, and `wire_bytes`, the size
+of the serialized JSON-RPC reply including the newline, plus `is_error` and
 `cancelled`. A run handed over to a job has its command record when the
 command ends, and its call record when the call is answered. Every record
 carries `session`, which names the weir process and so one client connection,
@@ -325,7 +326,7 @@ carries `session`, which names the weir process and so one client connection,
 `client_version` from the client's `initialize`.
 
 Background jobs also produce a `job_finished` record with the terminal
-timestamp, job ID, outcome and peak simultaneous waiters (zero omitted).
+timestamp, job ID, outcome, duration and peak simultaneous waiters (zeros omitted).
 The `job_notification` event is reserved for notification adapters.
 Filter for an absent `event` to count only command records.
 
@@ -753,9 +754,27 @@ server metrics directory. One dashboard covers all sessions writing there.
 The page refreshes every 10 seconds and reads daily JSONL files for the
 selected rolling window. Times are UTC. Tool calls count answers separately
 from executed commands, including individual sequence steps. Success uses
-recorded exit codes and honors `ok_exit`. Output reduction compares raw and
-shown bytes only when raw size is known. The token estimate uses four bytes
-per token and excludes later log reads and response formatting.
+recorded exit codes and honors `ok_exit`.
+
+**Execution reuse** counts successful `log_query` calls and distinct log IDs.
+Query duration and text cover all successful reads, including searches with
+no matches. For reads matched to a single original command or explicit job
+in the window, original runtime counts each log once. Estimated rerun time
+counts its duration once per matched read. It assumes the agent would have
+rerun the command each time. A shell could also have saved the output.
+Unmatched reads, ambiguous IDs and older jobs without timing information
+do not contribute to the estimate.
+
+**Response cost** splits result text across starts, follow-ups and other
+tools. Follow-ups include job status, waits, cancellation, logs and log
+queries. Serialized reply bytes include JSON framing and escaping. The page
+shows coverage because older records lack this measurement. Neither figure
+includes request traffic or tells us how the harness bills model tokens.
+
+**Output reduction** compares measured raw bytes with initial views. It
+includes requested filters and excludes later reads. A shell pipeline
+could discard the same bytes. See the [reuse benchmark](docs/execution-reuse.md)
+for a comparison with both rerunning a command and saving its output.
 
 The version table groups records by the Weir version that wrote them.
 It compares average response bytes per call, raised or disabled byte limits
@@ -767,6 +786,22 @@ explains the matching rules. Older records without a version appear as
 The server binds to IPv4 loopback. Other local users can see client names,
 executable names and statistics. It omits arguments, working directories,
 environment variables and command output.
+
+## Benchmark
+
+Run `weir benchmark` to compare three ways of inspecting the same output.
+The benchmark reruns a command through shell pipelines, saves its output
+to a file, and uses Weir log queries. It checks that all three approaches
+return the same requested lines. It reports execution counts, median wall
+and CPU time, text bytes and serialized MCP reply bytes in CSV.
+
+```sh
+weir benchmark --trials 7
+```
+
+The default is five trials per method and workload. The shell comparisons
+use `sh`, `tail`, `grep` and `sed`. The [benchmark guide](docs/execution-reuse.md)
+explains the measurements and includes sample results.
 
 ## Build
 
