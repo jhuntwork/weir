@@ -145,14 +145,14 @@ func TestRefusalsPointAtTheInterpreterWhenOneIsAllowed(t *testing.T) {
 func TestPipeIntoAnInterpreterOffersTheScriptAsStdin(t *testing.T) {
 	s := serverWith(t, "python3", "git")
 	text, isErr := call(t, s, "run", map[string]any{
-		"command": "git show origin/main:scripts/weir-report.py | python3 - --help", "cwd": "/repo"})
+		"command": "git show origin/main:tools/example.py | python3 - --help", "cwd": "/repo"})
 	if !isErr {
 		t.Fatalf("a pipe should be refused: %q", text)
 	}
 	for _, want := range []string{
 		`run {"command":"python3 - --help","cwd":"/repo","stdin":"<the script>"}`,
 		"`python3 - --help` reads its script from stdin",
-		"The script is what `git show origin/main:scripts/weir-report.py` prints",
+		"The script is what `git show origin/main:tools/example.py` prints",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the refusal should contain %q:\n%s", want, text)

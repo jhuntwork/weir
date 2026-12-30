@@ -357,73 +357,6 @@ created with mode 0600, in a 0700 directory when weir creates it, and weir
 tightens its own existing metrics files to 0600. If the directory cannot be
 used, weir starts without telemetry and says so on stderr.
 
-### Measuring whether it works
-
-Run the report with the built-in MCP `report` tool. For offline analysis, the
-same report remains available with Python 3:
-
-```json
-{"since":"2026-12-01"}
-```
-
-```sh
-python3 scripts/weir-report.py [--since 2026-12-01] [--metrics DIR] [--transcripts DIR]
-```
-
-The built-in report reads the server's metrics directory and, by default, the
-usual Claude Code, Codex, and Pi transcript directories. The Python version reads
-Claude Code transcripts by default and accepts `--transcripts ""` to skip them.
-Both versions read the same daily JSONL records. The built-in tool also accepts
-`metrics_dir`, `transcripts_dir`, and `include_transcripts`.
-
-It reads the metrics without rerunning commands. The transcripts provide a
-Bash baseline from before Weir. The report covers
-
-- refusals, and whether the next call recovered;
-- translated habits, sequences, filters and `ok_exit`;
-- truncated views, runs past the soft wait and reruns;
-- response sizes by tool;
-- bytes returned by each client and server version, including subsequent
-  job calls and log reads linked by job and log IDs. Raw output totals
-  include all recorded steps of comparable runs. A measured zero has
-  `empty_output` set. Older missing sizes and jobs without command records
-  contribute only to response totals;
-- what led to each `log_query`;
-- how many `job_wait` calls a job took;
-- how large Bash responses were and which shell habits they used.
-
-For the queries below, substitute your metrics directory if you set `--metrics-dir`.
-
-Shell habits still being refused, by kind. A falling count means agents are
-learning the structured forms:
-
-```sh
-cat ~/.local/share/weir/metrics/*.jsonl \
-  | jq -r 'select((.rejection_reason // "") | startswith("shell.")) | .rejection_reason' \
-  | sort | uniq -c | sort -rn
-```
-
-Habits that were translated and run, by kind (`cd`, `env`, `merge-stderr`, `stdin`,
-`git-C`, `pipe.head`, `pipe.grep`, ...). A habit that is common here is one worth
-stating in the instructions:
-
-```sh
-cat ~/.local/share/weir/metrics/*.jsonl \
-  | jq -r 'select(.translated) | .translated[]' | sort | uniq -c | sort -rn
-```
-
-Commands run more than once in the same directory. A high count means agents are
-running a command again to see more of its output, which stored output is meant
-to prevent:
-
-```sh
-cat ~/.local/share/weir/metrics/*.jsonl \
-  | jq -s -r '[.[] | select(.tool=="run" and .allowed==true)]
-      | group_by(.cwd + "\u0000" + .command)
-      | map(select(length > 1) | {command: .[0].command, times: length})
-      | sort_by(-.times) | .[] | "\(.times)x  \(.command)"'
-```
-
 ## Tools
 
 Tools that can block (`run`, `find`, `report`, `job_wait`, `job_cancel`, `log_query`) are
@@ -438,69 +371,22 @@ A client can cancel a request it has sent (MCP `notifications/cancelled`). Weir
 stops the work, which kills the command a `run` started, or ends a `job_wait`
 without touching its job, and sends no response, as the spec asks.
 
-Run the report from an MCP client with the `report` tool:
-
-```json
-{"since":"2026-12-01"}
-```
-
-It reads Weir's daily JSONL metrics without rerunning commands. By default it
-uses the server's metrics directory and checks the usual Claude Code, Codex, and Pi
-transcript directories. Set `transcripts_dir` to an explicit directory, or pass
-an empty string (or `include_transcripts: false`) to omit transcript comparison.
-The original Python implementation remains at `scripts/weir-report.py` for
-offline analysis and compatibility with older data workflows.
-
 ### report
 
-Reads retained metrics and optional Claude Code, Codex, and Pi transcript JSONL
-files and returns a plain-text usage analysis. It never executes a command. Use
-`since` to select a UTC date range. `metrics_dir` selects another metrics
-folder; `transcripts_dir` selects one transcript tree, and an empty value or
-`include_transcripts: false` skips transcript comparison. When omitted, Weir
-checks `~/.claude/projects`, `~/.codex/sessions`, and `~/.pi/agent/sessions` when
-those directories exist.
+Read existing metrics from the terminal or an MCP client without rerunning
+commands. The full report covers execution costs, repeat commands and
+response sizes. Use `--behavior-only` for aggregate diagnostics.
 
-#### Investigate repeated work
-
-Call `report` with the following arguments to get aggregate diagnostics.
-Choose a UTC start date covered by your retained metrics.
-
-```json
-{"behavior_only": true, "since": "2026-12-15"}
+```sh
+weir report --since 2026-12-01
+weir report --metrics /path/to/metrics --transcripts ""
+weir report --behavior-only
 ```
 
-This mode omits raw commands, paths and identifiers. It skips transcripts
-unless you explicitly set `include_transcripts: true`. With that option,
-Weir also counts additional waits for the same job in a single assistant
-message, where the transcript provides message IDs and metrics contain
-the job ID. A transcript can extend beyond the recorded metrics window.
-
-- **Waits** compare completions for the same session, job, timeout and
-  output option. A later wait whose duration exceeds the completion gap
-  by more than one second likely overlapped the earlier wait. This margin
-  accounts for timestamp precision.
-- **Retries** compare consecutive recorded exits for the same session,
-  directory, command, recorded environment and stdin digest under ten
-  minutes apart. The report skips missing identities and interpreter
-  commands without stdin digests. A previous log ID suggests checking
-  whether `log_query` could have answered the follow-up. Files may have changed.
-- **Exit handling** counts lists with at least three `ok_exit` entries
-  and how often they actually accepted a nonzero result.
-- **Response sizes** show the largest 5% of measured run responses, rounded
-  up. Only unambiguous single-command matches contribute to the count of
-  explicit byte limit overrides. Omitted sizes and cancelled calls are
-  excluded from the ranking.
-
-Use these signals to choose examples for review. Counts can overlap.
-Compare rates across similar workloads and check coverage before drawing
-conclusions about a new version.
-
-The background job section measures observed result retrieval, delay,
-simultaneous waits and follow-up bytes. It separates successful and failed
-jobs with ten minutes of follow-up from recent or cancelled jobs.
-See the [notification experiment](docs/notification-experiment.md) for
-measurement rules and proposed targets. Notifications remain disabled.
+For the MCP tool, pass `{"since":"2026-12-01"}`. Full reports check Claude
+Code transcripts by default. MCP also checks Codex and Pi. Behavior reports
+skip transcripts unless explicitly requested. See [reporting](docs/reporting.md)
+for options, examples and measurement details.
 
 ### run
 
@@ -779,7 +665,7 @@ for a comparison with both rerunning a command and saving its output.
 The version table groups records by the Weir version that wrote them.
 It compares average response bytes per call, raised or disabled byte limits
 per run, log queries, accepted nonzero exits with broad lists and overlapping
-waits per timed repeat. The [behavior report](#investigate-repeated-work)
+waits per timed repeat. The [behavior report](docs/reporting.md#investigate-repeated-work)
 explains the matching rules. Older records without a version appear as
 `Unknown`. Compare similar workloads before attributing a change to a release.
 

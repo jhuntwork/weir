@@ -1,9 +1,5 @@
 package weir
 
-// This file is the Go implementation of scripts/weir-report.py.  The script
-// remains useful for analysing old checkouts, but the report tool keeps the
-// normal path inside the static binary so an agent can inspect its own metrics.
-
 import (
 	"bufio"
 	"context"
@@ -52,7 +48,7 @@ type reportArgs struct {
 	Since          string  `json:"since,omitempty"`
 	MetricsDir     string  `json:"metrics_dir,omitempty"`
 	TranscriptsDir *string `json:"transcripts_dir,omitempty"`
-	// These aliases make the tool easy to call when converting the script's
+	// These aliases make the tool easy to call when converting the CLI's
 	// --metrics and --transcripts flags into a tools/call argument.
 	Metrics            string  `json:"metrics,omitempty"`
 	Transcripts        *string `json:"transcripts,omitempty"`
@@ -82,25 +78,38 @@ func (s *Server) handleReport(_ context.Context, params json.RawMessage) *ToolRe
 	if err := json.Unmarshal(params, &args); err != nil {
 		return errorResult("parse params: " + err.Error())
 	}
-	if args.MetricsDir == "" {
-		args.MetricsDir = args.Metrics
+	text, err := buildReport(args, s.metrics.directory())
+	if err != nil {
+		return errorResult(err.Error())
 	}
+	return textResult(text)
+}
+
+func buildReport(args reportArgs, defaultDir string) (string, error) {
 	if args.Since != "" {
-		if _, err := time.Parse("2006-01-02", args.Since); err != nil {
-			return errorResult("since must be a date in YYYY-MM-DD format")
+		if _, err := time.Parse(time.DateOnly, args.Since); err != nil {
+			return "", fmt.Errorf("since must be a date in YYYY-MM-DD format")
 		}
 	}
 	metricsDir := args.MetricsDir
 	if metricsDir == "" {
-		if s.metrics != nil {
-			metricsDir = s.metrics.directory()
-		}
-		if metricsDir == "" {
-			metricsDir = DefaultMetricsDir()
-		}
+		metricsDir = args.Metrics
+	}
+	if metricsDir == "" {
+		metricsDir = defaultDir
+	}
+	if metricsDir == "" {
+		metricsDir = DefaultMetricsDir()
+	}
+	if metricsDir == "" {
+		return "", fmt.Errorf("cannot determine metrics directory")
 	}
 	var transcriptDirs []string
-	if (args.IncludeTranscripts == nil && !args.BehaviorOnly) || (args.IncludeTranscripts != nil && *args.IncludeTranscripts) {
+	include := !args.BehaviorOnly
+	if args.IncludeTranscripts != nil {
+		include = *args.IncludeTranscripts
+	}
+	if include {
 		var transcriptPath *string
 		if args.TranscriptsDir != nil {
 			transcriptPath = args.TranscriptsDir
@@ -143,7 +152,7 @@ func (s *Server) handleReport(_ context.Context, params json.RawMessage) *ToolRe
 		}
 		b.add("Skipped transcript rows: " + reportTop(issues, 12))
 	}
-	return textResult(b.text())
+	return b.text(), nil
 }
 
 // directory is deliberately small and read-only. It is used by report instead
@@ -438,12 +447,16 @@ func reportMetrics(rep *reportBuilder, all []map[string]any) {
 		}
 	}
 	rep.add("Translated shell habits: " + reportTop(translated, 12))
-	rep.add(fmt.Sprintf("Sequences: %d", len(seqs)))
+	lengths := reportCounter{}
+	for _, steps := range seqs {
+		lengths[strconv.Itoa(steps)]++
+	}
+	rep.add(fmt.Sprintf("Sequences: %d, steps each: %s", len(seqs), reportTop(lengths, len(lengths))))
 	rep.add("Filters: " + reportTop(filters, 12))
 	rep.section("Output and time")
 	truncated := 0
 	timed := 0
-	slow := 0
+	slow := reportCounter{}
 	timeoutValues := reportCounter{}
 	maxLinesZero := reportCounter{}
 	okExitRuns := 0
@@ -468,14 +481,14 @@ func reportMetrics(rep *reportBuilder, all []map[string]any) {
 			timeoutValues[reportString(r["requested_timeout"])]++
 		}
 		if d, _ := reportInt(r, "duration_ms"); d > reportSoftWaitMS {
-			slow++
+			slow[reportCommandName(r)]++
 		}
 	}
 	rep.add(fmt.Sprintf("Truncated views: %d of %d runs", truncated, len(runs)))
 	rep.add(fmt.Sprintf("max_lines 0 (line limit disabled) asked for: %s", reportTop(maxLinesZero, 5)))
 	rep.add(fmt.Sprintf("ok_exit: %d runs; lists %s; broad lists (3+ codes) on %s", okExitRuns, reportTop(okExitLists, 5), reportTop(broadOKExit, 5)))
 	rep.add(fmt.Sprintf("timeout set on %d runs (%s); values %s", timed, reportPct(timed, len(runs)), reportTop(timeoutValues, 6)))
-	rep.add(fmt.Sprintf("Runs past the soft wait (~20s): %d", slow))
+	rep.add(fmt.Sprintf("Runs past the soft wait (~20s): %d. Commands: %s", sumReportCounter(slow), reportTop(slow, 5)))
 	reportOutput(rep, runs)
 	rep.section("Reruns (same command and cwd within 10 min)")
 	type prior struct {
@@ -506,19 +519,31 @@ func reportMetrics(rep *reportBuilder, all []map[string]any) {
 	}
 	changed := 0
 	readCount := 0
+	var missingSession, truncatedBefore int
 	repeat := reportCounter{}
+	readNames := reportCounter{}
 	for _, pair := range reruns {
 		a, p := pair[0], pair[1]
+		if reportString(a["session"]) == "" {
+			missingSession++
+		}
+		if reportBoolValue(p, "truncated") {
+			truncatedBefore++
+		}
 		if changedView(a, p) {
 			changed++
 		}
 		if map[string]bool{"cat": true, "rg": true, "grep": true, "head": true, "tail": true, "ls": true, "wc": true}[reportCommandName(a)] {
 			readCount++
+			readNames[reportCommandName(a)]++
 		}
-		repeat[reportString(a["command"])]++
+		// Match the offline report's bounded command previews.
+		cmd := []rune(reportString(a["command"]))
+		repeat[string(cmd[:min(len(cmd), 60)])]++
 	}
-	rep.add(fmt.Sprintf("%d successful repeats, %d without session IDs. Excluded %d interpreter runs without stdin digests.", len(reruns), 0, skipped))
-	rep.add(fmt.Sprintf("Changed filters or bounds: %d. Repeated inspection commands: %d (%s).", changed, readCount, reportTop(repeat, 6)))
+	rep.add(fmt.Sprintf("%d successful repeats, %d without session IDs. Excluded %d interpreter runs without stdin digests.", len(reruns), missingSession, skipped))
+	rep.add(fmt.Sprintf("After truncation: %d. Changed filters or bounds: %d. Repeated inspection commands: %d (%s).", truncatedBefore, changed, readCount, reportTop(readNames, 7)))
+	rep.add("Most repeated: " + reportTop(repeat, 6))
 }
 func reportIntValue(v any) int64 {
 	switch x := v.(type) {
@@ -647,9 +672,14 @@ func reportCalls(rep *reportBuilder, calls []map[string]any) {
 		rep.add(fmt.Sprintf("%s (%s): %s", k, reportWindow(clients[k]), reportTop(cnt, 20)))
 	}
 	sessions := reportCounter{}
+	sessionBytes := map[string]int64{}
 	vers := reportCounter{}
 	for _, c := range calls {
-		sessions[reportString(c["session"])]++
+		id := reportString(c["session"])
+		sessions[id]++
+		if !reportBoolValue(c, "cancelled") {
+			sessionBytes[id] += mustReportInt(c, "response_bytes")
+		}
 		vers[reportString(c["client"])+" "+reportString(c["client_version"])]++
 	}
 	rep.add(fmt.Sprintf("%d calls in %d sessions. Clients: %s", len(calls), len(sessions), reportTop(vers, 5)))
@@ -698,6 +728,14 @@ func reportCalls(rep *reportBuilder, calls []map[string]any) {
 		all = append(all, v...)
 	}
 	rep.add(fmt.Sprintf("  %-12s %s", "all", reportDist(all)))
+	var counts, totals []int64
+	var peak int
+	for id, n := range sessions {
+		counts = append(counts, int64(n))
+		totals = append(totals, sessionBytes[id])
+		peak = max(peak, n)
+	}
+	rep.add(fmt.Sprintf("Per session: median %g calls, max %d. Text returned %s", medianReport(counts), peak, reportDist(totals)))
 }
 func mustReportInt(r map[string]any, k string) int64 { x, _ := reportInt(r, k); return x }
 func sortedSliceKeys[T any](m map[string][]T) []string {
@@ -858,14 +896,22 @@ func reportCosts(rep *reportBuilder, runs, calls []map[string]any) {
 			continue
 		}
 		valid := true
+		stepsSeen := make(map[int64]bool)
 		for _, r := range cmds {
+			if reportString(r["sequence_id"]) != "" {
+				step, _ := reportInt(r, "step")
+				if step < 1 || step > int64(len(cmds)) || stepsSeen[step] {
+					valid = false
+				}
+				stepsSeen[step] = true
+			}
 			if _, a := r["output_bytes_pre"]; !a {
 				if !reportBoolValue(r, "empty_output") {
 					valid = false
 				}
 			}
 		}
-		if !valid {
+		if !valid || (len(stepsSeen) > 0 && len(stepsSeen) != len(cmds)) {
 			t.unknown++
 			continue
 		}
@@ -1140,8 +1186,12 @@ func loadReportTranscripts(dir, since string, issues reportCounter) []reportTran
 			typ := reportString(item["type"])
 			name := reportString(item["name"])
 			id := reportString(item["id"])
-			if role == "assistant" && (typ == "tool_use" || typ == "toolCall") && (name == "Bash" || name == "bash" || strings.HasPrefix(name, "mcp__weir__")) {
-				if id == "" {
+			// Older Claude exports omit the assistant role on tool_use messages.
+			toolUse := typ == "tool_use" && (role == "assistant" || role == "")
+			toolCall := typ == "toolCall" && role == "assistant"
+			if (toolUse || toolCall) && (name == "Bash" || name == "bash" || strings.HasPrefix(name, "mcp__weir__")) {
+				_, validInput := item["input"].(map[string]any)
+				if id == "" || (typ == "tool_use" && !validInput) {
 					issues.add("invalid tool call")
 					continue
 				}
@@ -1212,17 +1262,20 @@ func loadReportTranscripts(dir, since string, issues reportCounter) []reportTran
 	return out
 }
 
+var reportLeadingCD = regexp.MustCompile(`^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)`)
+var reportLeadingEnv = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+
 func reportProgramOf(command string) string {
 	text := command
 	for {
-		m := regexp.MustCompile(`^\s*cd\s+("[^"]*"|'[^']*'|\S+)\s*(&&|;)`).FindStringIndex(text)
+		m := reportLeadingCD.FindStringIndex(text)
 		if m == nil {
 			break
 		}
 		text = text[m[1]:]
 	}
 	words := strings.Fields(text)
-	for len(words) > 0 && regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*=`).MatchString(words[0]) {
+	for len(words) > 0 && reportLeadingEnv.MatchString(words[0]) {
 		words = words[1:]
 	}
 	if len(words) == 0 {
@@ -1231,8 +1284,10 @@ func reportProgramOf(command string) string {
 	name := filepath.Base(words[0])
 	switch name {
 	case "git", "go", "gh", "cargo", "npm", "swamp":
-		for _, w := range words[1:] {
+		for i := 1; i < len(words); i++ {
+			w := words[i]
 			if w == "-C" || w == "-c" {
+				i++
 				continue
 			}
 			if !strings.HasPrefix(w, "-") {
@@ -1309,8 +1364,14 @@ func reportTranscripts(rep *reportBuilder, calls []reportTranscriptCall) {
 	if len(weir) > 0 {
 		rep.add("Weir calls: " + reportTranscriptWindow(weir) + ". The periods and the work differ, so the totals are not like for like; the next section compares the same commands.")
 	}
-	reportByTranscriptCommand(rep, bash, weir)
-	reportTranscriptHabits(rep, bash, weir)
+	var runs []reportTranscriptCall
+	for _, c := range weir {
+		if c.Name == "run" {
+			runs = append(runs, c)
+		}
+	}
+	reportByTranscriptCommand(rep, bash, runs)
+	reportTranscriptHabits(rep, bash, runs)
 }
 func reportCallSizes(calls []reportTranscriptCall) map[string][]int64 {
 	out := map[string][]int64{}
@@ -1321,6 +1382,9 @@ func reportCallSizes(calls []reportTranscriptCall) map[string][]int64 {
 	}
 	return out
 }
+
+var stepPointer = regexp.MustCompile("\\d+\\. `.*log_query")
+
 func reportTranscriptPrevious(rep *reportBuilder, calls []reportTranscriptCall) {
 	rep.section("Transcripts: previous non-query Weir response before log_query")
 	previous := map[string]reportTranscriptCall{}
@@ -1333,6 +1397,8 @@ func reportTranscriptPrevious(rep *reportBuilder, calls []reportTranscriptCall) 
 			p, ok := previous[c.File]
 			if !ok {
 				why["unknown"]++
+			} else if stepPointer.MatchString(p.Result) {
+				why["a sequence step's pointer"]++
 			} else if strings.Contains(p.Result, "truncated=true") {
 				why["a truncated view"]++
 			} else if strings.Contains(p.Result, "Still running") || strings.HasPrefix(p.Name, "job_") {
@@ -1407,22 +1473,56 @@ func reportByTranscriptCommand(rep *reportBuilder, bash, weir []reportTranscript
 			shared = append(shared, n)
 		}
 	}
-	sort.Strings(shared)
+	sort.Slice(shared, func(i, j int) bool {
+		a, c := shared[i], shared[j]
+		x, y := len(b[a])+len(w[a]), len(b[c])+len(w[c])
+		if x == y {
+			return a < c
+		}
+		return x > y
+	})
 	rep.add(fmt.Sprintf("Single commands with at least %d calls on each side. Sizes are UTF-8 bytes of transcript results.", reportByCommandMinimum))
 	if len(shared) == 0 {
 		rep.add("No command has enough calls on both sides.")
 		return
 	}
-	for _, n := range shared {
-		rep.add(fmt.Sprintf("  %s  Bash %s  weir %s", n, reportDist(b[n]), reportDist(w[n])))
-	}
 	var bi, wi int
-	for _, n := range shared {
+	var weirBytes int64
+	var weightedBash float64
+	for i, n := range shared {
+		if i < 20 {
+			rep.add(fmt.Sprintf("  %s  Bash %s  weir %s", n, reportDist(b[n]), reportDist(w[n])))
+		}
 		bi += len(b[n])
 		wi += len(w[n])
+		for _, size := range w[n] {
+			weirBytes += size
+		}
+		var bashBytes int64
+		for _, size := range b[n] {
+			bashBytes += size
+		}
+		// Give the Bash mean for each command the same weight it has in Weir.
+		weightedBash += float64(bashBytes) * float64(len(w[n])) / float64(len(b[n]))
 	}
-	rep.add(fmt.Sprintf("%d commands, covering %d Bash calls and %d weir runs. Median smaller with weir for %d of them.", len(shared), bi, wi, countSmallerMedians(shared, b, w)))
+	if len(shared) > 20 {
+		rep.add(fmt.Sprintf("  ... and %d more", len(shared)-20))
+	}
+	total := func(groups map[string][]int64) int {
+		count := 0
+		for _, sizes := range groups {
+			count += len(sizes)
+		}
+		return count
+	}
+	rep.add(fmt.Sprintf("%d commands, covering %d of %d Bash calls and %d of %d weir runs. Median smaller with weir for %d of them.", len(shared), bi, total(b), wi, total(w), countSmallerMedians(shared, b, w)))
+	ratio := "-"
+	if weightedBash > 0 {
+		ratio = fmt.Sprintf("%.2f%%", 100*float64(weirBytes)/weightedBash)
+	}
+	rep.add(fmt.Sprintf("Over these commands, weir mean %s against a Bash mean of %s weighted to weir's command mix (weir returns %s of it).", reportFmtBytes(weirBytes/int64(wi)), reportFmtBytes(int64(weightedBash/float64(wi))), ratio))
 }
+
 func countSmallerMedians(names []string, b, w map[string][]int64) int {
 	n := 0
 	for _, name := range names {
@@ -1432,40 +1532,111 @@ func countSmallerMedians(names []string, b, w map[string][]int64) int {
 	}
 	return n
 }
-func medianReport(v []int64) int64 {
+func medianReport(v []int64) float64 {
 	if len(v) == 0 {
 		return 0
 	}
 	x := append([]int64(nil), v...)
 	sort.Slice(x, func(i, j int) bool { return x[i] < x[j] })
-	return x[(len(x)-1)/2]
+	return float64(x[(len(x)-1)/2]+x[len(x)/2]) / 2
 }
-func reportTranscriptHabits(rep *reportBuilder, bash, weir []reportTranscriptCall) {
-	rep.section("Claude request habits")
-	groups := []struct {
-		name  string
-		calls []reportTranscriptCall
-	}{{"Bash", bash}, {"Weir run", weir}}
-	for _, g := range groups {
-		inputs := []map[string]any{}
-		for _, c := range g.calls {
-			if _, ok := c.Input["command"]; ok {
-				inputs = append(inputs, c.Input)
+func reportTranscriptHabits(rep *reportBuilder, bash, runs []reportTranscriptCall) {
+	rep.section("Transcript request habits")
+	reportHabitGroup(rep, "Bash", bash, false)
+	reportHabitGroup(rep, "Weir run", runs, true)
+	files := map[string]bool{}
+	for _, c := range bash {
+		files[c.File] = true
+	}
+	shared := map[string]bool{}
+	for _, c := range runs {
+		if files[c.File] {
+			shared[c.File] = true
+		}
+	}
+	if len(shared) == 0 {
+		return
+	}
+	rep.add(fmt.Sprintf("%d transcript files contain both tools. Subsets below overlap the totals.", len(shared)))
+	subset := func(calls []reportTranscriptCall) []reportTranscriptCall {
+		var out []reportTranscriptCall
+		for _, c := range calls {
+			if shared[c.File] {
+				out = append(out, c)
 			}
 		}
-		if len(inputs) == 0 {
-			continue
-		}
-		parts := []string{}
-		for i, h := range reportBashHabits {
-			n := 0
-			for _, in := range inputs {
-				if reportBashHabitRE[i].MatchString(reportString(in["command"])) {
-					n++
+		return out
+	}
+	reportHabitGroup(rep, "Bash in shared files", subset(bash), false)
+	reportHabitGroup(rep, "Weir run in shared files", subset(runs), false)
+}
+
+func reportHabitGroup(rep *reportBuilder, label string, calls []reportTranscriptCall, showFields bool) {
+	var requests int
+	counts := make([]int, len(reportBashHabits))
+	fields := []string{"steps", "filters", "cwd", "merge_stderr"}
+	explicit := reportCounter{}
+	for _, c := range calls {
+		inputs := []map[string]any{c.Input}
+		if steps, ok := c.Input["steps"].([]any); ok {
+			for _, step := range steps {
+				if item, ok := step.(map[string]any); ok {
+					inputs = append(inputs, item)
 				}
 			}
-			parts = append(parts, fmt.Sprintf("%s %s", h.name, reportPct(n, len(inputs))))
 		}
-		rep.add(fmt.Sprintf("%s (%d requests): %s", g.name, len(inputs), strings.Join(parts, ", ")))
+		if len(inputs) == 1 && reportString(c.Input["command"]) == "" {
+			continue
+		}
+		requests++
+		// A sequence counts once for each pattern, even if several steps match.
+		for i, re := range reportBashHabitRE {
+			for _, in := range inputs {
+				if re.MatchString(reportString(in["command"])) {
+					counts[i]++
+					break
+				}
+			}
+		}
+		if showFields {
+			for _, field := range fields {
+				for _, in := range inputs {
+					switch v := in[field].(type) {
+					case bool:
+						if !v {
+							continue
+						}
+					case string:
+						if v == "" {
+							continue
+						}
+					case []any:
+						if len(v) == 0 {
+							continue
+						}
+					default:
+						continue
+					}
+					explicit[field]++
+					break
+				}
+			}
+		}
+	}
+	if requests < len(calls) {
+		rep.add(fmt.Sprintf("%s: excluded %d requests without commands.", label, len(calls)-requests))
+	}
+	if requests == 0 {
+		return
+	}
+	var parts []string
+	for i, h := range reportBashHabits {
+		parts = append(parts, fmt.Sprintf("%s %s", h.name, reportPct(counts[i], requests)))
+	}
+	rep.add(fmt.Sprintf("%s (%d requests, %s): %s", label, requests, reportTranscriptWindow(calls), strings.Join(parts, ", ")))
+	if showFields {
+		for _, field := range fields {
+			rep.add(fmt.Sprintf("  Explicit %s: %d (%s)", field, explicit[field], reportPct(explicit[field], requests)))
+		}
 	}
 }

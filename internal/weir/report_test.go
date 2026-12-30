@@ -108,10 +108,27 @@ func TestReportExecutionCostsIncludeTotals(t *testing.T) {
 		{"event": "call", "tool": "run", "job_id": "a", "response_bytes": float64(200), "client": "pi", "server_version": "1"},
 		{"event": "call", "tool": "run", "job_id": "b", "response_bytes": float64(300), "client": "pi", "server_version": "2"},
 	}
+	var single reportBuilder
+	reportCosts(&single, commands[:1], calls[:1])
+	if strings.Contains(single.text(), "Totals:") {
+		t.Fatal(single.text())
+	}
+	commands = append(commands, map[string]any{"job_id": "c", "log_id": "three", "output_bytes_pre": 2000})
+	calls = append(calls,
+		map[string]any{"event": "call", "tool": "run", "job_id": "c", "response_bytes": 500, "client": "codex", "server_version": "2"},
+		map[string]any{"event": "call", "tool": "log_query", "log_id": "one", "response_bytes": 0})
 	rep := &reportBuilder{}
 	reportCosts(rep, commands, calls)
 	text := rep.text()
-	for _, want := range []string{"pi, 1", "pi, 2", "pi, all versions", "All clients", "Raw output 2,000 bytes"} {
+	if strings.Contains(text, "codex, all versions") {
+		t.Fatal(text)
+	}
+	_, total, found := strings.Cut(text, "All clients")
+	if !found {
+		t.Fatal(text)
+	}
+	checkReport(t, total, "Stored run logs read: 1 of 3 (33.33%)", "Comparable executions: 3", "Raw output 4,000 bytes, responses 1,000 bytes (25.00% of raw)")
+	for _, want := range []string{"pi, 1", "pi, 2", "pi, all versions: 2 starts", "responses 200 bytes (20.00% of raw)", "Raw output 2,000 bytes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("cost report missing %q:\n%s", want, text)
 		}
@@ -125,6 +142,7 @@ func TestReportCallSizesExcludeCancelledCalls(t *testing.T) {
 		{"ts": "2026-12-21T12:00:01Z", "tool": "run", "client": "pi", "response_bytes": float64(0), "cancelled": true},
 	})
 	text := rep.text()
+	checkReport(t, text, "Per session: median 2 calls, max 2. Text returned n=1 median=100 B")
 	if !strings.Contains(text, "all          n=1") {
 		t.Fatalf("cancelled call counted in response sizes:\n%s", text)
 	}
