@@ -31,7 +31,7 @@ const (
 func Run(version string) error {
 	cfg, mCfg, err := loadFromArgs()
 	if err != nil {
-		return fmt.Errorf("%w\nusage: weir --version | weir benchmark [--trials N] | weir dashboard [--port N] [--metrics-dir path] | weir [--run-allow cmd1,cmd2:sub1;sub2] [--run-deny cmd1,cmd2] [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]", err)
+		return fmt.Errorf("%w\nusage: weir --version | weir report [options] | weir benchmark [--trials N] | weir dashboard [--port N] [--metrics-dir path] | weir [--run-allow cmd1,cmd2:sub1;sub2] [--run-deny cmd1,cmd2] [--timeout 0] [--wait 20] [--max-lines 1000] [--max-bytes 1048576] [--max-stream-bytes 33554432] [--max-find-results 1000] [--find-deny /path1,/path2] [--metrics-dir path] [--metrics-retention 30d]", err)
 	}
 
 	metrics := openMetrics(mCfg.Dir, mCfg.Retention)

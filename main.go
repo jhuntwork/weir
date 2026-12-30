@@ -27,6 +27,8 @@ func buildVersion() string {
 func main() {
 	var err error
 	switch {
+	case len(os.Args) > 1 && os.Args[1] == "report":
+		err = weir.Report(os.Args[2:], os.Stdout, os.Stderr)
 	case len(os.Args) > 1 && os.Args[1] == "benchmark":
 		err = benchmark.Run(os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && os.Args[1] == "dashboard":
