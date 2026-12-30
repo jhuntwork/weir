@@ -359,9 +359,12 @@ func (s *Server) handleToolCall(ctx context.Context, enc *json.Encoder, req *req
 	if result == nil {
 		result = h(ctx, p.Arguments)
 	}
-	s.writeResult(enc, req.ID, result)
+	wireBytes := s.writeResult(enc, req.ID, result)
 	if s.metrics != nil {
 		event := callMetricsEvent(p.Name, result, time.Since(start), ctx.Err() != nil)
+		if !event.Cancelled {
+			event.WireBytes = wireBytes
+		}
 		event.recordSelectors(p.Arguments)
 		s.metrics.Record(event)
 	}
@@ -400,8 +403,8 @@ func callMetricsEvent(tool string, result *ToolResult, took time.Duration, cance
 	return event
 }
 
-func (s *Server) writeResult(enc *json.Encoder, id json.RawMessage, result any) {
-	s.writeResponse(enc, response{JSONRPC: "2.0", ID: id, Result: result})
+func (s *Server) writeResult(enc *json.Encoder, id json.RawMessage, result any) int {
+	return s.writeResponse(enc, response{JSONRPC: "2.0", ID: id, Result: result})
 }
 
 func (s *Server) writeError(enc *json.Encoder, id json.RawMessage, code int, msg string) {
@@ -432,12 +435,16 @@ func boundedResponseBytes(resp response) []byte {
 	return data
 }
 
-func (s *Server) writeResponse(enc *json.Encoder, resp response) {
+func (s *Server) writeResponse(enc *json.Encoder, resp response) int {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := enc.Encode(json.RawMessage(boundedResponseBytes(resp))); err != nil {
+	data := boundedResponseBytes(resp)
+	if err := enc.Encode(json.RawMessage(data)); err != nil {
 		fmt.Fprintln(os.Stderr, "weir: write response:", err)
+		return 0
 	}
+	// boundedResponseBytes already returns compact, escaped JSON. Encode appends LF.
+	return len(data) + 1
 }
 
 func (s *Server) register(t Tool, h toolHandler) {

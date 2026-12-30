@@ -6,6 +6,7 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/jhuntwork/weir/internal/benchmark"
 	"github.com/jhuntwork/weir/internal/dashboard"
 	"github.com/jhuntwork/weir/internal/weir"
 )
@@ -26,6 +27,8 @@ func buildVersion() string {
 func main() {
 	var err error
 	switch {
+	case len(os.Args) > 1 && os.Args[1] == "benchmark":
+		err = benchmark.Run(os.Args[2:], os.Stdout)
 	case len(os.Args) > 1 && os.Args[1] == "dashboard":
 		err = dashboard.Run(os.Args[2:])
 	case len(os.Args) == 2 && os.Args[1] == "--version":

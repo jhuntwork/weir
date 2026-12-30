@@ -194,3 +194,17 @@ func TestMetricsJoinHandover(t *testing.T) {
 		t.Fatalf("handover: %+v", records)
 	}
 }
+
+func TestSerializedToolReplySize(t *testing.T) {
+	s, dir := sequenceServer(t, nil)
+	var output strings.Builder
+	s.handleToolCall(context.Background(), json.NewEncoder(&output), &request{
+		ID:     json.RawMessage(`"reply-1"`),
+		Params: json.RawMessage(`{"name":"run","arguments":{"command":"echo 'a<&> Ω'"}}`),
+	})
+	records := metricsRecords(t, dir)
+	call := records[len(records)-1]
+	if call.Event != "call" || call.WireBytes != output.Len() || call.WireBytes <= call.ResponseBytes || !strings.HasSuffix(output.String(), "\n") {
+		t.Fatalf("metrics=%+v response=%q", call, output.String())
+	}
+}

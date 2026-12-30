@@ -87,6 +87,8 @@ func (v *versionStats) record(t time.Time, e *weir.MetricsEvent) {
 }
 
 type dashboardData struct {
+	usage
+
 	Versions map[string]*versionStats
 
 	Window, Updated                                                                                         string
@@ -113,7 +115,7 @@ func dashboardHandler(dir, addr string) http.Handler {
 		"meanSize": func(n, c int) string { return dashboardBytes(n / c) },
 		"windows":  func() []string { return []string{"1h", "24h", "7d", "30d"} },
 		"size":     dashboardBytes, "sub": func(a, b int) int { return a - b },
-		"tokens": func(a, b int) int { return max(0, a-b) / 4 },
+		"elapsed": func(ms int64) string { return (time.Duration(ms) * time.Millisecond).String() },
 		"pct": func(a, b int) string {
 			if b == 0 {
 				return "—"
@@ -166,6 +168,7 @@ func readDashboard(dir string, now time.Time, hours int) dashboardData {
 	sessions := map[string]bool{}
 	last := map[[4]string]time.Time{}
 	var durations []int64
+	logs := make(map[string]*logUsage)
 	entries, err := os.ReadDir(dir)
 	if err != nil && !os.IsNotExist(err) {
 		d.Skipped++
@@ -205,6 +208,7 @@ func readDashboard(dir string, now time.Time, hours int) dashboardData {
 				d.Versions[version] = new(versionStats)
 			}
 			d.Versions[version].record(t, &e)
+			d.usage.record(logs, t, &e)
 			bar := &d.Bars[min(count-1, int(t.Sub(start)/width))]
 			if e.Session != "" {
 				sessions[e.Session] = true
@@ -269,6 +273,7 @@ func readDashboard(dir string, now time.Time, hours int) dashboardData {
 		}
 		f.Close()
 	}
+	d.usage.summarize(logs)
 	for _, b := range d.Bars {
 		d.MaxSaved = max(d.MaxSaved, b.Saved)
 		d.MaxCalls = max(d.MaxCalls, b.Calls)

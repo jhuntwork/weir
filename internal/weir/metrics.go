@@ -83,6 +83,7 @@ type MetricsEvent struct {
 	IncludeOutput *bool  `json:"include_output,omitempty"`
 	Limit         *int   `json:"limit,omitempty"`
 	All           bool   `json:"all,omitempty"`
+	WireBytes     int    `json:"wire_bytes,omitempty"`     // serialized JSON-RPC response including trailing newline
 	ResponseBytes int    `json:"response_bytes,omitempty"` // text weir returned for the call
 	IsError       bool   `json:"is_error,omitempty"`       // the answer was an error
 	Cancelled     bool   `json:"cancelled,omitempty"`      // the client cancelled the call; no answer was sent
