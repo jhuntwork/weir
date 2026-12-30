@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -18,7 +17,6 @@ import (
 
 const (
 	logSweepInterval = 5 * time.Minute
-	maxLogLineBytes  = 4 << 20 // longest single line log_query will read
 	maxGrepContext   = 50
 	defaultListLimit = 50
 	maxListLimit     = 200
@@ -350,32 +348,33 @@ type ctxLine struct {
 // and their context, numbered. total always counts every line in the log, and
 // line numbers are those of the whole stored log whatever stream is selected.
 // stream is "", "both", "stdout" or "stderr".
-func selectLines(data []byte, start, end int, stream string, re *regexp.Regexp, ctxN, limit int) (lineSelection, error) {
-	var out bytes.Buffer
+func selectLines(data []byte, start, end int, stream string, re *regexp.Regexp, ctxN, limit int) lineSelection {
+	var out strings.Builder
 	var sel lineSelection
-	emit := func(s string) {
-		if sel.streamCut {
-			return
-		}
-		if limit > 0 && out.Len()+len(s) > limit {
+	fits := func(size int) bool {
+		if limit > 0 && out.Len()+size > limit {
 			sel.streamCut = true
-			return
 		}
-		out.WriteString(s)
+		return !sel.streamCut
+	}
+	emit := func(s string) {
+		if fits(len(s)) {
+			out.WriteString(s)
+		}
 	}
 
-	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), maxLogLineBytes)
 	var before []ctxLine
 	afterLeft, lastEmitted := 0, 0
-	for sc.Scan() {
+	// The log is already bounded. Slice it in place so a single JSON line
+	// can use the full stream budget without a separate scanner limit.
+	for raw := range bytes.Lines(data) {
 		sel.total++
 		n := sel.total
 		if n < start || (end > 0 && n > end) {
 			continue
 		}
-		line := sc.Text()
-		isStderr := strings.HasPrefix(line, stderrPrefix)
+		raw = bytes.TrimSuffix(bytes.TrimSuffix(raw, []byte("\n")), []byte("\r"))
+		isStderr := bytes.HasPrefix(raw, []byte(stderrPrefix))
 		switch stream {
 		case "stdout":
 			if isStderr {
@@ -385,15 +384,17 @@ func selectLines(data []byte, start, end int, stream string, re *regexp.Regexp, 
 			if !isStderr {
 				continue
 			}
-			line = strings.TrimPrefix(line, stderrPrefix)
+			raw = raw[len(stderrPrefix):]
 		}
 		if re == nil {
-			if !sel.streamCut {
+			if fits(len(raw) + 1) {
 				sel.numbers = append(sel.numbers, n)
+				out.Write(raw)
+				out.WriteByte('\n')
 			}
-			emit(line + "\n")
 			continue
 		}
+		line := string(raw)
 		switch {
 		case re.MatchString(line):
 			sel.matched++
@@ -421,14 +422,8 @@ func selectLines(data []byte, start, end int, stream string, re *regexp.Regexp, 
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
-		if errors.Is(err, bufio.ErrTooLong) {
-			return sel, fmt.Errorf("the log has a line longer than %s", humanBytes(maxLogLineBytes))
-		}
-		return sel, err
-	}
 	sel.text = out.String()
-	return sel, nil
+	return sel
 }
 
 func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *ToolResult {
@@ -496,10 +491,7 @@ func (s *Server) handleLogQuery(_ context.Context, params json.RawMessage) *Tool
 		}
 		start = max(1, total-tail+1)
 	}
-	sel, err := selectLines(raw, start, end, args.Stream, re, ctxN, s.streamCap())
-	if err != nil {
-		return errorResult(err.Error())
-	}
+	sel := selectLines(raw, start, end, args.Stream, re, ctxN, s.streamCap())
 
 	maxLines, maxBytes := defaultQueryLines, defaultQueryBytes
 	if n := s.config.Defaults.MaxOutputLines; n > 0 && n < maxLines {

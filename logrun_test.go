@@ -228,6 +228,28 @@ func TestRunErrorStillReferencesTheLog(t *testing.T) {
 	}
 }
 
+func TestLogQueryLargeSingleLineJSON(t *testing.T) {
+	requireJQ(t)
+	s := newLoggedServer(t, func(c *Config) { c.Defaults.MaxStreamBytes = 8 << 20 })
+	// Two adjacent pages on one line, beyond the old 4 MiB scanner limit.
+	runSh(t, s, `printf '["%05000000d","first"]["last"]' 0`, map[string]any{"max_bytes": 100})
+	id := onlyLog(t, s).ID
+	for _, tc := range []struct{ kind, stream, want string }{
+		{"jq", "", "\"first\"\n\"last\"\n"},
+		{"jq_raw", "stdout", "first\nlast\n"},
+	} {
+		got, failed := call(t, s, "log_query", map[string]any{
+			"id": id, "stream": tc.stream, "filters": []map[string]string{
+				{"type": tc.kind, "expr": ".[-1]"},
+				{"type": "grep", "expr": "st"},
+			},
+		})
+		if failed || !strings.HasPrefix(got, tc.want) {
+			t.Errorf("%s: got %.200q", tc.kind, got)
+		}
+	}
+}
+
 func TestLogQueryReturnsALineRange(t *testing.T) {
 	s := newLoggedServer(t, nil)
 	runSh(t, s, "seq 1 100", map[string]any{"max_lines": 2})
