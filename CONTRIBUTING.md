@@ -2,6 +2,18 @@
 
 Use Go 1.27 or later.
 
+## Design principles
+
+- Make it easy to inspect a result without rerunning a command. Show a
+  useful first view and give the exact call to retrieve more.
+- Translate familiar syntax when the meaning is clear. When refusing a
+  request, explain why and suggest a concrete next step the agent can use
+  without client-specific instructions.
+- Keep commands running if logging or cleanup fails. Tell the caller when
+  output could not be saved.
+- Check whether a change reduces repeated work. Compare task correctness,
+  tool calls and response sizes using the [measurement guide](docs/execution-reuse.md).
+
 ## Build
 
 The root `main.go` handles version reporting and command selection.

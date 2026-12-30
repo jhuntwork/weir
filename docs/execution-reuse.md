@@ -85,3 +85,36 @@ the scripted benchmark.
    paired differences and their spread by task, including results where
    the shell saved output. Check order and cache effects. Treat differences
    smaller than run-to-run variability as inconclusive.
+
+### Historical Pi comparison
+
+An earlier experiment used one project and two tasks. In fresh copies of
+the project, Pi had file read access plus either Bash or directly exposed
+Weir tools. The tests task asked which two tests failed and why in about
+5,100 lines of output. The apply task asked for the summary and warnings
+from a 45-second script.
+
+The table gives means for Claude Sonnet 5.5 and Kimi K3. KB measures tool
+result text entering context. The provider supplied no token counts.
+
+| Model | Task | Tool | Turns | Calls | KB read |
+| --- | --- | --- | ---: | ---: | ---: |
+| sonnet | tests | bash | 3.7 | 2.7 | 2.3 |
+| sonnet | tests | weir | 4.0 | 5.0 | 4.8 |
+| sonnet | apply | bash | 2.0 | 1.0 | 1.9 |
+| sonnet | apply | weir | 3.0 | 2.0 | 3.2 |
+| kimi | tests | bash | 4.5 | 5.0 | 27.3 |
+| kimi | tests | weir | 4.5 | 4.5 | 3.9 |
+| kimi | apply | bash | 2.5 | 1.5 | 2.1 |
+| kimi | apply | weir | 3.0 | 2.0 | 3.2 |
+
+Both tools produced correct answers in all reported sessions. Sonnet read
+less text with Bash on the tests task, while Kimi read less with Weir.
+One Kimi Bash session brought 53 KB into context. On the 45-second task,
+Weir handed the command over to a job after 20 seconds, adding a wait call
+for both models.
+
+Treat these results as exploratory. The original notes list three trials
+per Sonnet condition and two per Kimi condition, which account for 20 of
+the 22 reported sessions. The harness and traces are outside this repository.
+Use the matched procedure above for comparisons with current versions.
