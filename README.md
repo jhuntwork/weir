@@ -5,6 +5,11 @@ it saves command output and shows the start and end of long results. The agent
 can use the supplied `log_query` call to read more without rerunning the command.
 Commands still running after 20 seconds become jobs the agent can watch or cancel.
 
+Run [`weir dashboard`](#local-dashboard) to see how much output stays out of
+your agent's context. This 24-hour view uses sample data.
+
+[![Weir dashboard showing output reduction, command duration, and hourly tool calls](docs/dashboard.png)](#local-dashboard)
+
 When `swamp` is allowed, the `run` tool description encourages agents to put
 recurring operations in [Swamp](https://swamp-club.com/) extensions. For a
 [denied operation](#denied-operation-handoff), Weir can suggest specific
@@ -687,7 +692,30 @@ first and last part, with a marker for the gap.
 Logs hold whatever a command printed, including any secrets. Weir does not
 redact them. Use `--log-dir off` for an environment where that is a problem.
 
+## Local dashboard
+
+Run `weir dashboard` in a separate terminal and open
+[127.0.0.1:8787](http://127.0.0.1:8787/). Stop it with Ctrl+C.
+Use `--port` to change the port or `--metrics-dir` to match a custom
+server metrics directory. One dashboard covers all sessions writing there.
+
+The page refreshes every 10 seconds and reads daily JSONL files for the
+selected rolling window. Times are UTC. Tool calls count answers separately
+from executed commands, including individual sequence steps. Success uses
+recorded exit codes and honors `ok_exit`. Output reduction compares raw and
+shown bytes only when raw size is known. The token estimate uses four bytes
+per token and excludes later log reads and response formatting.
+
+The server binds to IPv4 loopback. Other local users can see client names,
+executable names and statistics. It omits arguments, working directories,
+environment variables and command output.
+
 ## Build
+
+The root `main.go` handles version reporting and command selection.
+[`internal/weir`](internal/weir) contains the MCP server, command execution,
+storage and reporting. [`internal/dashboard`](internal/dashboard) contains
+the local HTTP server and embedded page. Tests live alongside each package.
 
 ```
 go build -o weir .

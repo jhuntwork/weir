@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="10">
+<title>Weir · Local metrics</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:24px;max-width:1140px;background:#101719;color:#edf5f1;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+header,nav,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+h1{letter-spacing:-1px;font-size:25px;margin:0}h2,small,footer,th{font:12px/1.5 ui-monospace,monospace;color:#abbdc0}h2{margin:0 0 10px;text-transform:uppercase;letter-spacing:1.5px}
+a{color:#bdcdcd;text-decoration:none;padding:5px 12px;border-radius:6px}a:hover{background:#304144}a[aria-current]{background:#a0efd2;color:#142322}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:22px 0}
+section{padding:18px;background:#192326;border:1px solid #304044;border-radius:12px;overflow:auto}
+.full{grid-column:1/-1}.half{grid-column:span 2}strong{font-size:28px;display:block;letter-spacing:-.6px}em{font-style:normal;color:#94edc9}
+.chart{display:flex;align-items:end;gap:4px;height:128px;margin:14px 0 6px;border-bottom:1px solid #486060;background:repeating-linear-gradient(0deg,transparent 0 31px,#ffffff0d 31px 32px)}
+meter{flex:1;width:0;min-width:0;height:100%;writing-mode:vertical-lr;direction:rtl;appearance:none;background:transparent;border:0}
+meter::-webkit-meter-bar{background:transparent;border:0}meter::-webkit-meter-optimum-value{background:var(--bar,#92ebc8);border-radius:3px}
+meter::-moz-meter-bar{background:var(--bar,#92ebc8);border-radius:3px}
+.row{padding:5px 0;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap}td,th{padding:8px;border-bottom:1px solid #304044}td:first-child,th:first-child,td:nth-child(2),th:nth-child(2){text-align:left}td{font:13px monospace}
+@media(max-width:750px){body{padding:12px}main{grid-template-columns:repeat(2,minmax(0,1fr))}section{padding:12px}strong{font-size:22px}}
+</style></head><body>
+<header><h1><em>≋</em> Weir <small> / Local metrics</small></h1>
+<nav>{{range $w := windows}}<a href="?range={{$w}}" {{if eq $.Window $w}}aria-current="page"{{end}}>{{$w}}</a>{{end}}</nav>
+<small><em>●</em> {{.Updated}} · 10s refresh</small></header>
+<main>
+{{if .Skipped}}<section class="full">{{.Skipped}} files or records could not be read. Totals may be incomplete.</section>{{end}}
+{{if not (or .Calls .Runs .Refused)}}<section class="full">No activity in this window. Try a longer range or check the metrics directory.</section>{{end}}
+<section><h2>Output reduction</h2><strong><em>{{pct (sub .Raw .Shown) .Raw}}</em></strong><small>{{size .Raw}} → {{size .Shown}}</small></section>
+<section><h2>Tool calls</h2><strong>{{.Calls}}</strong><small>{{.Sessions}} sessions</small></section>
+<section><h2>Commands</h2><strong>{{.Runs}}</strong><small>{{pct .Success .Completed}} success · {{.Completed}} exits</small></section>
+<section><h2>Median duration</h2><strong>{{if .Runs}}{{.Median}} ms{{else}}—{{end}}</strong><small>p95 · {{.P95}} ms</small></section>
+<section class="half"><h2>Output saved</h2><div class="row"><b>{{size (sub .Raw .Shown)}}</b><small>≈ {{tokens .Raw .Shown}} tokens at 4 B/token</small></div>
+<div class="chart">{{range .Bars}}<meter min="0" max="{{$.MaxSaved}}" value="{{.Saved}}" title="{{.Label}} UTC · {{size .Saved}}"></meter>{{end}}</div>
+{{template "axis" .}}</section>
+<section class="half" style="--bar:#9fbaff"><h2>Call volume</h2><div class="row"><b>{{.Calls}} calls</b><small>By client below</small></div>
+<div class="chart">{{range .Bars}}<meter min="0" max="{{$.MaxCalls}}" value="{{.Calls}}" title="{{.Label}} UTC · {{.Calls}} calls"></meter>{{end}}</div>{{template "axis" .}}</section>
+<section class="half"><h2>Command behavior</h2>
+<div class="row">Refusals <b>{{.Refused}}</b></div><div class="row">Filtered runs <b>{{.Filtered}}</b></div>
+<div class="row">Shell translations <b>{{.Translated}}</b></div><div class="row">Successful repeats within 10 min <b>{{.Repeated}}</b></div></section>
+<section class="half"><h2>Calls by client</h2>{{range $client,$n:=.Clients}}<div class="row">{{$client}} <b>{{$n}}</b></div>{{else}}—{{end}}</section>
+<section class="full"><h2>Slowest commands</h2>{{template "runs" .Slow}}</section>
+<section class="full"><h2>Recent commands</h2>{{template "runs" .Recent}}</section>
+</main><footer>Output compares measured command bytes before and after processing. Token estimates exclude response formatting and later log reads.</footer>
+</body></html>
+{{define "axis"}}<footer>{{(index .Bars 0).Label}} UTC <span>Now</span></footer>{{end}}
+{{define "runs"}}<table><thead><tr><th>Time · UTC</th><th>Executable</th><th>Exit</th><th>Duration</th><th>Saved</th></tr></thead>
+<tbody>{{range .}}<tr><td>{{.Time}}</td><td>{{.Name}}</td><td>{{.Status}}</td><td>{{.MS}} ms</td><td>{{size .Saved}}</td></tr>{{else}}<tr><td colspan="5">No commands recorded</td></tr>{{end}}</tbody></table>{{end}}
