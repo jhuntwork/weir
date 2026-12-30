@@ -36,6 +36,13 @@ meter::-moz-meter-bar{background:var(--bar,#92ebc8);border-radius:3px}
 <div class="row">Refusals <b>{{.Refused}}</b></div><div class="row">Filtered runs <b>{{.Filtered}}</b></div>
 <div class="row">Shell translations <b>{{.Translated}}</b></div><div class="row">Successful repeats within 10 min <b>{{.Repeated}}</b></div></section>
 <section class="half"><h2>Calls by client</h2>{{range $client,$n:=.Clients}}<div class="row">{{$client}} <b>{{$n}}</b></div>{{else}}—{{end}}</section>
+<section class="full"><h2>Behavior by Weir version</h2>
+<table><thead><tr><th>Version</th><th>Calls</th><th>Response bytes / call</th><th>Runs</th><th>Higher limits</th><th>Log reads</th><th>Accepted exits¹</th><th>Likely overlapping waits</th></tr></thead>
+<tbody>{{range $version,$v:=.Versions}}<tr><td>{{$version}}</td><td>{{$v.Calls}}</td><td>{{if $v.Calls}}{{meanSize $v.ResponseBytes $v.Calls}}{{else}}—{{end}}</td>
+<td>{{$v.Runs}}</td><td>{{$v.Raised}} · {{pct $v.Raised $v.Runs}}</td><td>{{$v.Reads}}</td><td>{{$v.BroadAccepted}}</td>
+<td>{{$v.Waits.Overlap}} / {{$v.Waits.Measured}} · {{pct $v.Waits.Overlap $v.Waits.Measured}}</td></tr>{{else}}<tr><td colspan="8">No metrics in this window</td></tr>{{end}}</tbody></table>
+<small>Higher limits include disabled byte limits. ¹ Nonzero exits accepted by lists of three or more codes.
+Waits compare timed repeats with matching options for the same session and job. Workloads vary by version.</small></section>
 <section class="full"><h2>Slowest commands</h2>{{template "runs" .Slow}}</section>
 <section class="full"><h2>Recent commands</h2>{{template "runs" .Recent}}</section>
 </main><footer>Output compares measured command bytes before and after processing. Token estimates exclude response formatting and later log reads.</footer>

@@ -314,7 +314,7 @@ sizes it from free disk space.
 **--metrics-dir**, **--metrics-retention**: where weir records one JSON line per
 command attempt, including denied ones, and how long to keep them. Defaults to
 `$XDG_DATA_HOME/weir/metrics` (or `~/.local/share/weir/metrics`) and 30 days.
-There are two kinds of record. A command record describes one command run,
+A command record describes one command run,
 refused or searched: a `run`, each step of a sequence, a `find`. A call record
 (`"event":"call"`) is written for every tool call weir answers, with
 `response_bytes`, the size of the text it returned, plus `is_error` and
@@ -323,6 +323,11 @@ command ends, and its call record when the call is answered. Every record
 carries `session`, which names the weir process and so one client connection,
 `server_version` from the running Weir server, and `client` and
 `client_version` from the client's `initialize`.
+
+Background jobs also produce a `job_finished` record with the terminal
+timestamp, job ID, outcome and peak simultaneous waiters (zero omitted).
+The `job_notification` event is reserved for notification adapters.
+Filter for an absent `event` to count only command records.
 
 Use `log_id` to match a stored run or step to its `log_query` calls. Each run
 has a `job_id` shared by its steps, even if it finishes during the initial
@@ -454,6 +459,47 @@ folder; `transcripts_dir` selects one transcript tree, and an empty value or
 `include_transcripts: false` skips transcript comparison. When omitted, Weir
 checks `~/.claude/projects`, `~/.codex/sessions`, and `~/.pi/agent/sessions` when
 those directories exist.
+
+#### Investigate repeated work
+
+Call `report` with the following arguments to get aggregate diagnostics.
+Choose a UTC start date covered by your retained metrics.
+
+```json
+{"behavior_only": true, "since": "2026-12-15"}
+```
+
+This mode omits raw commands, paths and identifiers. It skips transcripts
+unless you explicitly set `include_transcripts: true`. With that option,
+Weir also counts additional waits for the same job in a single assistant
+message, where the transcript provides message IDs and metrics contain
+the job ID. A transcript can extend beyond the recorded metrics window.
+
+- **Waits** compare completions for the same session, job, timeout and
+  output option. A later wait whose duration exceeds the completion gap
+  by more than one second likely overlapped the earlier wait. This margin
+  accounts for timestamp precision.
+- **Retries** compare consecutive recorded exits for the same session,
+  directory, command, recorded environment and stdin digest under ten
+  minutes apart. The report skips missing identities and interpreter
+  commands without stdin digests. A previous log ID suggests checking
+  whether `log_query` could have answered the follow-up. Files may have changed.
+- **Exit handling** counts lists with at least three `ok_exit` entries
+  and how often they actually accepted a nonzero result.
+- **Response sizes** show the largest 5% of measured run responses, rounded
+  up. Only unambiguous single-command matches contribute to the count of
+  explicit byte limit overrides. Omitted sizes and cancelled calls are
+  excluded from the ranking.
+
+Use these signals to choose examples for review. Counts can overlap.
+Compare rates across similar workloads and check coverage before drawing
+conclusions about a new version.
+
+The background job section measures observed result retrieval, delay,
+simultaneous waits and follow-up bytes. It separates successful and failed
+jobs with ten minutes of follow-up from recent or cancelled jobs.
+See the [notification experiment](docs/notification-experiment.md) for
+measurement rules and proposed targets. Notifications remain disabled.
 
 ### run
 
@@ -673,6 +719,11 @@ job becomes terminal or the wait deadline elapses. A queued, running, or
 cancellation-requested result means only that the wait deadline elapsed.
 `job_wait` never changes the job's own timeout and never cancels the job.
 
+Send one wait at a time for a given job. Wait in parallel only for different
+job IDs. If the first wait returns a running job, do other work or issue
+another wait. A completed wait includes output by default. Use `job_logs`
+when you need progress before completion.
+
 ## Stored output on disk
 
 Logs are gzip-compressed, grouped by project (the git root of `cwd`, or `cwd`),
@@ -705,6 +756,13 @@ from executed commands, including individual sequence steps. Success uses
 recorded exit codes and honors `ok_exit`. Output reduction compares raw and
 shown bytes only when raw size is known. The token estimate uses four bytes
 per token and excludes later log reads and response formatting.
+
+The version table groups records by the Weir version that wrote them.
+It compares average response bytes per call, raised or disabled byte limits
+per run, log queries, accepted nonzero exits with broad lists and overlapping
+waits per timed repeat. The [behavior report](#investigate-repeated-work)
+explains the matching rules. Older records without a version appear as
+`Unknown`. Compare similar workloads before attributing a change to a release.
 
 The server binds to IPv4 loopback. Other local users can see client names,
 executable names and statistics. It omits arguments, working directories,

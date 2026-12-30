@@ -48,6 +48,7 @@ func MissingStdinDigest(executable, digest string) bool {
 }
 
 type reportArgs struct {
+	BehaviorOnly   bool    `json:"behavior_only,omitempty"`
 	Since          string  `json:"since,omitempty"`
 	MetricsDir     string  `json:"metrics_dir,omitempty"`
 	TranscriptsDir *string `json:"transcripts_dir,omitempty"`
@@ -60,6 +61,7 @@ type reportArgs struct {
 
 func reportSchema() map[string]any {
 	return objectSchema(map[string]any{
+		"behavior_only":       map[string]any{"type": "boolean", "description": "Return aggregate wait, retry, exit and response-size diagnostics only. Set include_transcripts=true to also check repeated waits in one assistant message."},
 		"since":               map[string]any{"type": "string", "description": "Only records from this UTC date onward (YYYY-MM-DD). Omit for all retained records."},
 		"metrics_dir":         map[string]any{"type": "string", "description": "Directory of weir's daily JSONL metrics. Defaults to this server's metrics directory."},
 		"transcripts_dir":     map[string]any{"type": "string", "description": "Directory of Claude Code, Codex, or Pi JSONL transcripts to compare with weir. Omit to inspect the usual Claude, Codex, and Pi directories; pass an empty string to skip transcripts."},
@@ -70,7 +72,7 @@ func reportSchema() map[string]any {
 func (s *Server) registerReportTool() {
 	s.register(Tool{
 		Name:        "report",
-		Description: "Analyze weir's retained metrics in the binary. It reports refusals and recovery, translated shell habits, sequences and filters, output and execution costs, response sizes, reruns, and (when available) Claude Code, Codex, and Pi transcript comparisons. It reads JSONL only and does not rerun commands. Pass since as YYYY-MM-DD; metrics_dir and transcripts_dir override the defaults. Pass transcripts_dir as an empty string or include_transcripts=false to skip transcript files.",
+		Description: "Analyze weir's retained metrics in the binary. It reports refusals and recovery, translated shell habits, sequences and filters, output and execution costs, response sizes, reruns, and (when available) Claude Code, Codex, and Pi transcript comparisons. Pass behavior_only=true for aggregate diagnostics on waits, repeat commands and large responses. It reads JSONL only and does not rerun commands. Pass since as YYYY-MM-DD; metrics_dir and transcripts_dir override the defaults. Pass transcripts_dir as an empty string or include_transcripts=false to skip transcript files.",
 		InputSchema: reportSchema(),
 	}, s.handleReport)
 }
@@ -98,7 +100,7 @@ func (s *Server) handleReport(_ context.Context, params json.RawMessage) *ToolRe
 		}
 	}
 	var transcriptDirs []string
-	if args.IncludeTranscripts == nil || *args.IncludeTranscripts {
+	if (args.IncludeTranscripts == nil && !args.BehaviorOnly) || (args.IncludeTranscripts != nil && *args.IncludeTranscripts) {
 		var transcriptPath *string
 		if args.TranscriptsDir != nil {
 			transcriptPath = args.TranscriptsDir
@@ -122,7 +124,11 @@ func (s *Server) handleReport(_ context.Context, params json.RawMessage) *ToolRe
 		}
 		return ""
 	}())
-	reportMetrics(&b, rows)
+	if args.BehaviorOnly {
+		reportBehavior(&b, rows)
+	} else {
+		reportMetrics(&b, rows)
+	}
 	b.add("Skipped metric rows: " + reportTop(issues, 12))
 	if len(transcriptDirs) > 0 {
 		issues = newReportIssues()
@@ -130,7 +136,11 @@ func (s *Server) handleReport(_ context.Context, params json.RawMessage) *ToolRe
 		for _, dir := range transcriptDirs {
 			calls = append(calls, loadReportTranscripts(dir, args.Since, issues)...)
 		}
-		reportTranscripts(&b, calls)
+		if args.BehaviorOnly {
+			reportWaitMessages(&b, calls, rows)
+		} else {
+			reportTranscripts(&b, calls)
+		}
 		b.add("Skipped transcript rows: " + reportTop(issues, 12))
 	}
 	return textResult(b.text())
@@ -364,7 +374,7 @@ func reportMetrics(rep *reportBuilder, all []map[string]any) {
 	for _, r := range all {
 		if reportString(r["event"]) == "call" {
 			calls = append(calls, r)
-		} else {
+		} else if reportString(r["event"]) == "" {
 			records = append(records, r)
 		}
 	}
@@ -499,7 +509,7 @@ func reportMetrics(rep *reportBuilder, all []map[string]any) {
 	repeat := reportCounter{}
 	for _, pair := range reruns {
 		a, p := pair[0], pair[1]
-		if reportString(a["filters"]) != reportString(p["filters"]) || reportString(a["requested_max_lines"]) != reportString(p["requested_max_lines"]) || reportString(a["requested_max_bytes"]) != reportString(p["requested_max_bytes"]) {
+		if changedView(a, p) {
 			changed++
 		}
 		if map[string]bool{"cat": true, "rg": true, "grep": true, "head": true, "tail": true, "ls": true, "wc": true}[reportCommandName(a)] {
@@ -931,6 +941,7 @@ func sumReportSizes(rows []map[string]any, f func(map[string]any) int64) int64 {
 // Keeping this normalization here makes the report's comparisons provider-neutral
 // and means new MCP clients need only the same small JSONL shape.
 type reportTranscriptCall struct {
+	MessageID        string
 	File, TS, Name   string
 	Input            map[string]any
 	Result           string
@@ -1153,7 +1164,7 @@ func loadReportTranscripts(dir, since string, issues reportCounter) []reportTran
 				if _, ok := calls[id]; ok {
 					continue
 				}
-				calls[id] = &reportTranscriptCall{File: path, TS: t.UTC().Format(time.RFC3339Nano), Name: func() string {
+				calls[id] = &reportTranscriptCall{File: path, MessageID: reportString(msg["id"]), TS: t.UTC().Format(time.RFC3339Nano), Name: func() string {
 					if name == "bash" {
 						return "Bash"
 					}

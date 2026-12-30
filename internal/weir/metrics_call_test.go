@@ -130,7 +130,12 @@ func metricCall(t *testing.T, s *Server, dir, tool string, args map[string]any) 
 	}
 	s.handleToolCall(context.Background(), json.NewEncoder(io.Discard), &request{ID: json.RawMessage("1"), Params: params})
 	records := metricsRecords(t, dir)
-	last := records[len(records)-1]
+	var last MetricsEvent
+	for _, r := range records {
+		if r.Event == "call" {
+			last = r
+		}
+	}
 	if last.Event != "call" || last.Tool != tool || last.ResponseBytes == 0 {
 		t.Fatalf("missing call for %s: %+v", tool, last)
 	}
@@ -185,7 +190,7 @@ func TestMetricsJoinHandover(t *testing.T) {
 	}
 	wait := metricCall(t, s, dir, "job_wait", map[string]any{"id": run.JobID, "timeout": 5})
 	records := metricsRecords(t, dir)
-	if len(records) != 3 || records[1].JobID != run.JobID || wait.JobID != run.JobID || wait.Outcome != "succeeded" {
+	if len(records) != 4 || records[2].Event != "job_finished" || records[2].JobID != run.JobID || records[1].JobID != run.JobID || wait.JobID != run.JobID || wait.Outcome != "succeeded" {
 		t.Fatalf("handover: %+v", records)
 	}
 }

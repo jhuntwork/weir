@@ -60,14 +60,15 @@ type Job struct {
 }
 
 type jobRuntime struct {
-	job    *Job
-	cmd    *exec.Cmd
-	cancel context.CancelFunc
-	done   chan struct{}
-	stdout *jobLog
-	stderr *jobLog
-	env    map[string]string
-	runlog *runLog // streams the job's output into the log store; nil when logging is off
+	waiters, peakWaiters int // protected by JobManager.mu
+	job                  *Job
+	cmd                  *exec.Cmd
+	cancel               context.CancelFunc
+	done                 chan struct{}
+	stdout               *jobLog
+	stderr               *jobLog
+	env                  map[string]string
+	runlog               *runLog // streams the job's output into the log store; nil when logging is off
 
 	// A `run` is registered here before its process starts. It is only written
 	// to disk, and kept after it finishes, if it outlives its soft wait.
@@ -120,6 +121,7 @@ func (l *jobLog) snapshot() (string, bool) {
 }
 
 type JobManager struct {
+	metrics *MetricsCollector
 	cfg     *Config
 	root    string
 	logs    *LogStore // optional; when set, every job's full output is stored
@@ -438,6 +440,22 @@ func (m *JobManager) run(r *jobRuntime, timeout int) {
 	m.mu.Unlock()
 }
 
+// completeLocked records a background job exactly once, even if nobody
+// waits for it. Inline runs already have their result in the run response.
+func (m *JobManager) completeLocked(r *jobRuntime) {
+	if m.metrics != nil && (!r.isRun || r.adopted) {
+		tool := "job_start"
+		if r.isRun {
+			tool = "run"
+		}
+		m.metrics.Record(MetricsEvent{
+			Event: "job_finished", Tool: tool, Allowed: true, Timestamp: r.job.FinishedAt.Format(time.RFC3339Nano),
+			JobID: r.job.ID, LogID: r.job.LogID, Outcome: string(r.job.State), PeakWaiters: r.peakWaiters,
+		})
+	}
+	close(r.done)
+}
+
 func (m *JobManager) finishLocked(r *jobRuntime, state JobState, exit *int, message string) {
 	now := time.Now().UTC()
 	r.job.State, r.job.FinishedAt, r.job.ExitCode, r.job.TerminalError = state, &now, exit, message
@@ -457,7 +475,7 @@ func (m *JobManager) finishLocked(r *jobRuntime, state JobState, exit *int, mess
 	r.stdout, r.stderr, r.runlog, r.cmd = nil, nil, nil, nil
 	_ = m.persistLocked(r.job)
 	m.running--
-	close(r.done)
+	m.completeLocked(r)
 	m.pumpLocked()
 }
 
@@ -502,13 +520,21 @@ func (m *JobManager) Wait(ctx context.Context, id string, timeout time.Duration)
 		return nil, os.ErrNotExist
 	}
 	done := r.done
-	m.mu.Unlock()
-
 	select {
 	case <-done:
-		return m.snapshot(r), nil
+		job := snapshotLocked(r)
+		m.mu.Unlock()
+		return job, nil
 	default:
 	}
+	r.waiters++
+	r.peakWaiters = max(r.peakWaiters, r.waiters)
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		r.waiters--
+		m.mu.Unlock()
+	}()
 
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
@@ -575,7 +601,7 @@ func (m *JobManager) Cancel(id string) (*Job, error) {
 		now := time.Now().UTC()
 		r.job.FinishedAt = &now
 		_ = m.persistLocked(r.job)
-		close(r.done)
+		m.completeLocked(r)
 		m.mu.Unlock()
 		return copyJob(r.job), nil
 	}
@@ -652,7 +678,7 @@ func (m *JobManager) Shutdown() {
 			r.job.State, r.job.FinishedAt = JobCancelled, &now
 			r.job.TerminalError = "weir shut down before the job started"
 			_ = m.persistLocked(r.job)
-			close(r.done)
+			m.completeLocked(r)
 		}
 	}
 	m.pending = nil
