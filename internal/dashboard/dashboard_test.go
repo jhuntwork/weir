@@ -87,3 +87,20 @@ func TestBehaviorByVersion(t *testing.T) {
 		t.Fatalf("old=%+v newer=%+v", old, newer)
 	}
 }
+
+func TestDashboardFavicon(t *testing.T) {
+	h := dashboardHandler(t.TempDir(), "127.0.0.1:8787")
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1:8787"+path, nil))
+		return w
+	}
+	page := get("/")
+	if !strings.Contains(page.Body.String(), `href="/favicon.ico"`) || !strings.Contains(page.Header().Get("Content-Security-Policy"), "img-src 'self'") {
+		t.Fatal("dashboard must link and permit the local icon")
+	}
+	icon := get("/favicon.ico")
+	if icon.Code != 200 || icon.Header().Get("Content-Type") != "image/x-icon" || !strings.HasPrefix(icon.Body.String(), "\x00\x00\x01\x00") {
+		t.Fatal("expected an ICO response")
+	}
+}

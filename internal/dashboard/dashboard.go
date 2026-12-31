@@ -20,6 +20,9 @@ import (
 //go:embed dashboard.html
 var dashboardHTML string
 
+//go:embed favicon.ico
+var favicon []byte
+
 // Run serves the local dashboard until the process stops.
 func Run(args []string) error {
 	flags := flag.NewFlagSet("weir dashboard", flag.ContinueOnError)
@@ -124,18 +127,23 @@ func dashboardHandler(dir, addr string) http.Handler {
 		},
 	}).Parse(dashboardHTML))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Host != addr || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 			http.Error(w, "Local access only", 403)
 			return
 		}
-		if r.URL.Path != "/" {
+		if r.URL.Path != "/" && r.URL.Path != "/favicon.ico" {
 			http.NotFound(w, r)
 			return
 		}
 		if r.Method != "GET" {
 			http.Error(w, "GET only", 405)
+			return
+		}
+		if r.URL.Path == "/favicon.ico" {
+			w.Header().Set("Content-Type", "image/x-icon")
+			w.Write(favicon)
 			return
 		}
 		window := r.URL.Query().Get("range")
